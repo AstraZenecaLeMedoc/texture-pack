@@ -22,3 +22,7 @@ button:disabled{opacity:.5}
 aside label[hidden]{display:none}
 aside label{margin-bottom:8px}
 .card canvas.big{width:120px;height:150px;image-rendering:auto}
+.check{display:flex;align-items:center;gap:8px;margin-top:10px}
+.card.viewed{outline:2px solid #6ea8ff;outline-offset:-1px}
+#add{width:100%;margin-bottom:12px}
+#add[hidden]{display:none}

@@ -1,9 +1,10 @@
 const $ = id => document.getElementById(id);
 const url = (pack, path) => ['packs', pack, ...path.split('/')].map(encodeURIComponent).join('/');
 const chosen = new Map();   // clé de l'objet -> choix (un seul pack par objet)
-let items = [], limit = 120, viewer = null;
+let items = [], limit = 120, viewer = null, viewed = null;
 
 const isArmor = i => i.cat.startsWith('Armures');
+const is3D = i => isArmor(i) || i.files.some(f => f.endsWith('/model.json'));
 const isWeapon = i => i.cat === 'Épées' && !i.files.some(f => f.includes('/patern/'));
 
 
@@ -24,7 +25,7 @@ async function draw(canvas, item) {
     if (a) {
       w = a.width || img.width; h = a.height || w;
       const n = Math.max(1, Math.floor(img.height / h));
-      frames = a.frames ? a.frames.map(f => f.index ?? f) : [...Array(n).keys()];
+      frames = a.frames || [...Array(n).keys()];
       time = a.frametime || 1;
     }
   }
@@ -33,7 +34,8 @@ async function draw(canvas, item) {
   let i = 0;
   (function frame() {
     ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(img, 0, frames[i] * h, w, h, 0, 0, w, h);
+    if (!$('animate').checked) i = 0;
+    ctx.drawImage(img, 0, (frames[i].index ?? frames[i]) * h, w, h, 0, 0, w, h);
     i = (i + 1) % frames.length;
     if (frames.length > 1) setTimeout(() => canvas.isConnected && frame(), time * 50);
   })();
@@ -43,7 +45,7 @@ const watcher = new IntersectionObserver(entries => {
   for (const e of entries) if (e.isIntersecting) {
     watcher.unobserve(e.target);
     const { item } = e.target;
-    const job = viewer && isArmor(item) ? viewer.thumbnail(e.target, item) : draw(e.target, item);
+    const job = viewer && is3D(item) ? viewer.thumbnail(e.target, item) : draw(e.target, item);
     job.catch(err => { console.warn(err); draw(e.target, item); });
   }
 });
@@ -62,17 +64,30 @@ function render() {
     (!$('pack').value || i.pack === $('pack').value));
   $('status').textContent = found.length ? `${found.length} résultat(s)` : 'Aucun résultat.';
   $('grid').replaceChildren(...found.slice(0, limit).map(item => {
-    const canvas = el('canvas', { item, className: viewer && isArmor(item) ? 'big' : '' });
+    const canvas = el('canvas', { item, className: viewer && is3D(item) ? 'big' : '' });
     const card = el('button', { className: 'card' }, canvas, item.name, el('small', {}, item.pack));
-    card.setAttribute('aria-pressed', chosen.get(item.key) === item);
+    card.item = item;
     card.onclick = () => {
-      toggle(item);
-      if (isArmor(item) || isWeapon(item)) viewer?.show(item).catch(console.warn);
+      if (!viewer || !(isArmor(item) || isWeapon(item))) return toggle(item);
+      // on regarde seulement : l'ajout se fait avec le bouton
+      viewed = item;
+      updateSelection();
+      viewer.show(item).catch(console.warn);
     };
     watcher.observe(canvas);
     return card;
   }));
   $('more').hidden = found.length <= limit;
+  updateSelection();
+}
+
+function updateSelection() {
+  for (const card of $('grid').children) {
+    card.setAttribute('aria-pressed', chosen.get(card.item.key) === card.item);
+    card.classList.toggle('viewed', card.item === viewed);
+  }
+  $('add').hidden = !viewed;
+  if (viewed) $('add').textContent = chosen.get(viewed.key) === viewed ? 'Retirer du pack' : 'Ajouter au pack';
 }
 
 function toggle(item) {
@@ -82,7 +97,7 @@ function toggle(item) {
     for (const [k, c] of chosen) if (c.files.some(f => item.files.includes(f))) chosen.delete(k);
     chosen.set(item.key, item);
   }
-  render(); renderChosen();
+  updateSelection(); renderChosen();
 }
 
 function renderChosen() {
@@ -140,6 +155,8 @@ Promise.all([
   options($('base'), 'Aucun', packs);
   for (const id of ['q', 'cat', 'pack']) $(id).oninput = () => { limit = 120; render(); };
   $('base').onchange = renderChosen;
+  $('add').onclick = () => toggle(viewed);
+  $('animate').onchange = () => viewer?.setAnimated($('animate').checked);
   $('more').onclick = () => { limit += 120; render(); };
   $('dl').onclick = download;
   render();

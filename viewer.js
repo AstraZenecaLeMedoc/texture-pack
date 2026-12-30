@@ -169,7 +169,8 @@ function pose(model, layers) {
       const b = anim?.bones?.[name];
       if (!b) continue;
       const len = anim.animation_length || 1;
-      const t = anim.loop === true ? time % len : Math.min(time, len);
+      // les animations jouées une seule fois recommencent après une pause d'une seconde
+      const t = anim.loop === true ? time % len : Math.min(time % (len + 1), len);
       if (b.rotation) rot = sample(b.rotation, t);
       if (b.position) pos = sample(b.position, t);
       if (b.scale) scale = sample(b.scale, t).map((v, i) => v * scale[i]);
@@ -265,6 +266,14 @@ function stage(width, height) {
   return { renderer, scene, camera };
 }
 
+// Armure complète + idle ; sinon unequip
+function defaults(animations) {
+  const form = ['full', 'not_full'].find(n => animations[n]) || '';
+  const others = Object.keys(animations).filter(n => n !== 'full' && n !== 'not_full');
+  const anim = ['idle', 'unequip'].find(n => animations[n]) || others[0] || '';
+  return { form, anim };
+}
+
 export function createViewer(url, isArmor) {
   const box = $('viewer');
   const main = stage(box.clientWidth, box.clientHeight);
@@ -301,10 +310,13 @@ export function createViewer(url, isArmor) {
 
   function controlsFor(built) {
     const names = Object.keys(built.animations);
-    const forms = names.filter(n => n === 'not_full' || n === 'full').sort().reverse();
+    const forms = ['full', 'not_full'].filter(n => names.includes(n));
     const anims = names.filter(n => !forms.includes(n));
     $('form').replaceChildren(...forms.map(n => new Option(n === 'full' ? 'Armure complète' : 'Armure partielle', n)));
     $('anim').replaceChildren(...anims.map(option));
+    const { form, anim } = defaults(built.animations);
+    $('form').value = form;
+    $('anim').value = anim;
     $('formLabel').hidden = !forms.length;
     $('animLabel').hidden = !anims.length;
     restart();
@@ -329,20 +341,93 @@ export function createViewer(url, isArmor) {
     $('viewing').textContent = `${item.name} · ${item.pack}`;
   }
 
-  // Vignette fixe d'une armure sur le mannequin (une à la fois)
+  // Modèle seul (arme, outil...), cadré automatiquement
+  const solo = new THREE.Scene();
+  function renderAlone(object) {
+    const tilted = new THREE.Group();
+    tilted.add(object);
+    tilted.rotation.x = rad(-45);   // en diagonale, comme une icône
+    solo.add(tilted);
+    const bounds = new THREE.Box3().setFromObject(tilted, true);
+    const center = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3());
+    const half = Math.max(size.y, size.z / 0.8, size.x / 0.8) * 0.55 || 8;
+    const camera = new THREE.OrthographicCamera(-half * 0.8, half * 0.8, half, -half, 1, 1000);
+    camera.position.copy(center).add(new THREE.Vector3(200, 0, 0));
+    camera.lookAt(center);
+    thumb.renderer.render(solo, camera);
+    solo.remove(tilted);
+  }
+
+  // ---- Vignettes de la bibliothèque : un seul moteur de rendu pour toutes ----
+  const built3D = new Map();    // choix -> modèle déjà construit
+  const live = new Map();       // canvas -> vignette
+  let animated = true, cursor = 0;
+  const onScreen = new IntersectionObserver(entries => {
+    for (const e of entries) { const card = live.get(e.target); if (card) card.visible = e.isIntersecting; }
+  });
+
+  // Recule la caméra pour que tout tienne (ailes comprises)
+  function frameArmor(object) {
+    const bounds = new THREE.Box3(new THREE.Vector3(-8, 0, -4), new THREE.Vector3(8, 32, 4));
+    object.updateMatrixWorld(true);
+    object.traverseVisible(o => { if (o.isMesh) bounds.expandByObject(o); });
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+    const direction = new THREE.Vector3(35, 12, -75).normalize();
+    return { center: sphere.center, position: direction.multiplyScalar(sphere.radius * 3).add(sphere.center) };
+  }
+
+  function paint(card, time) {
+    const { built, item, canvas } = card;
+    const { form, anim } = defaults(built.animations);
+    built.updates.forEach(update => update(time));
+    if (built.model) pose(built.model, layersFor(built, form, anim === 'idle' ? anim : '', time));   // sans idle : pose fixe
+    if (isArmor(item)) {
+      thumb.scene.add(built.object);
+      card.view ||= frameArmor(built.object);
+      thumb.camera.position.copy(card.view.position);
+      thumb.camera.lookAt(card.view.center);
+      thumb.renderer.render(thumb.scene, thumb.camera);
+      thumb.scene.remove(built.object);
+    } else {
+      renderAlone(built.object);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, 240, 300);
+    ctx.drawImage(thumb.renderer.domElement, 0, 0);
+  }
+
+  const moves = built => built.animations && (Object.keys(built.animations).length || built.updates.length);
+
+  function tick(now) {
+    requestAnimationFrame(tick);
+    if (!animated) return;
+    const cards = [...live.values()].filter(c => c.visible && moves(c.built));
+    const deadline = performance.now() + 12;   // le reste de l'image sert à la page
+    for (let n = 0; n < cards.length && performance.now() < deadline; n++) {
+      const card = cards[cursor++ % cards.length];
+      paint(card, Math.max(0, now) / 1000);
+    }
+  }
+  requestAnimationFrame(tick);
+
   function thumbnail(canvas, item) {
     const job = queue.then(async () => {
-      const built = await build(item, url);
-      if (built.model) pose(built.model, layersFor(built, 'not_full', 'idle', 0));
-      thumb.scene.add(built.object);
-      thumb.renderer.render(thumb.scene, thumb.camera);
+      if (!built3D.has(item)) built3D.set(item, await build(item, url));
+      for (const old of live.keys()) if (!old.isConnected) { live.delete(old); onScreen.unobserve(old); }
       canvas.width = 240; canvas.height = 300;
-      canvas.getContext('2d').drawImage(thumb.renderer.domElement, 0, 0);
-      thumb.scene.remove(built.object);
+      const card = { canvas, item, built: built3D.get(item), visible: true };
+      paint(card, 0);
+      live.set(canvas, card);
+      onScreen.observe(canvas);
     });
     queue = job.catch(() => {});
     return job;
   }
 
-  return { show, thumbnail };
+  function setAnimated(on) {
+    animated = on;
+    if (!on) for (const card of live.values()) paint(card, 0);
+  }
+
+  return { show, thumbnail, setAnimated };
 }
