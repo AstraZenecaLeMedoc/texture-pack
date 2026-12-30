@@ -19,12 +19,22 @@
   <button id="more" hidden>Afficher plus</button>
 </main>
 <aside>
+  <div id="viewer"></div>
+  <p id="viewing">Clique sur une armure ou une épée pour la voir.</p>
+  <label id="formLabel" hidden>Forme<select id="form"></select></label>
+  <label id="animLabel" hidden>Animation<select id="anim"></select></label>
   <h2>Mon pack (<span id="count">0</span>)</h2>
   <label>Pack de base (facultatif)<select id="base"></select></label>
   <ul id="chosen"></ul>
   <button id="dl" disabled>Télécharger le pack</button>
 </aside>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="app.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

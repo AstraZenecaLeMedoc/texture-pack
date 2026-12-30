@@ -1,7 +1,11 @@
 const $ = id => document.getElementById(id);
 const url = (pack, path) => ['packs', pack, ...path.split('/')].map(encodeURIComponent).join('/');
 const chosen = new Map();   // clé de l'objet -> choix (un seul pack par objet)
-let items = [], limit = 120;
+let items = [], limit = 120, viewer = null;
+
+const isArmor = i => i.cat.startsWith('Armures');
+const isWeapon = i => i.cat === 'Épées' && !i.files.some(f => f.includes('/patern/'));
+
 
 async function get(pack, path, type = 'blob') {
   const r = await fetch(url(pack, path));
@@ -38,7 +42,9 @@ async function draw(canvas, item) {
 const watcher = new IntersectionObserver(entries => {
   for (const e of entries) if (e.isIntersecting) {
     watcher.unobserve(e.target);
-    draw(e.target, e.target.item).catch(console.warn);
+    const { item } = e.target;
+    const job = viewer && isArmor(item) ? viewer.thumbnail(e.target, item) : draw(e.target, item);
+    job.catch(err => { console.warn(err); draw(e.target, item); });
   }
 });
 
@@ -56,10 +62,13 @@ function render() {
     (!$('pack').value || i.pack === $('pack').value));
   $('status').textContent = found.length ? `${found.length} résultat(s)` : 'Aucun résultat.';
   $('grid').replaceChildren(...found.slice(0, limit).map(item => {
-    const canvas = el('canvas', { item });
+    const canvas = el('canvas', { item, className: viewer && isArmor(item) ? 'big' : '' });
     const card = el('button', { className: 'card' }, canvas, item.name, el('small', {}, item.pack));
     card.setAttribute('aria-pressed', chosen.get(item.key) === item);
-    card.onclick = () => toggle(item);
+    card.onclick = () => {
+      toggle(item);
+      if (isArmor(item) || isWeapon(item)) viewer?.show(item).catch(console.warn);
+    };
     watcher.observe(canvas);
     return card;
   }));
@@ -118,7 +127,12 @@ function options(select, label, values) {
   select.replaceChildren(new Option(label, ''), ...values.map(v => new Option(v, v)));
 }
 
-fetch('catalogue.json').then(r => r.json()).then(data => {
+Promise.all([
+  fetch('catalogue.json').then(r => r.json()),
+  import('./viewer.js').then(m => m.createViewer(url, isArmor))
+    .catch(e => { console.warn(e); $('viewing').textContent = 'Aperçu 3D indisponible.'; return null; })
+]).then(([data, v]) => {
+  viewer = v;
   items = data;
   const packs = [...new Set(items.map(i => i.pack))];
   options($('cat'), 'Toutes les catégories', [...new Set(items.map(i => i.cat))].sort());

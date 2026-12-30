@@ -12,6 +12,11 @@ def keep(p):
             and p.suffix.lower() not in {".zip", ".bbmodel", ".pdn", ".db"}
             and not IGNORE & set(p.parts))
 
+def is_layer(path):
+    head = path.read_bytes()[:24]
+    width, height = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    return width == height * 2
+
 def category(name, path):
     n = name.lower()
     for key, words in [("Épées", ["sword"]), ("Pioches", ["pickaxe"]), ("Haches", ["_axe"]),
@@ -55,13 +60,13 @@ for pack in sorted(p for p in PACKS.iterdir() if p.is_dir()):
         if preview:
             add(d, name + " (3D)", "Armures 3D" if is_armor else category(name, d), preview, paths)
 
-    # Armures classiques portées : calques _1 et _2 regroupés
+    # Armures classiques portées : calques _1 et _2 (images deux fois plus larges que hautes)
     layers = {}
-    for r in rel - used:
-        m = re.match(r"(.*/textures/models/.*?armor.*?)_([12])\.png$", r, re.I)
-        if m: layers.setdefault(m[1], []).append(r)
+    for r in sorted(rel - used):
+        m = re.match(r"(.*/textures/models/.+?)_([12])\.png$", r)
+        if m and is_layer(pack / r): layers.setdefault(m[1], []).append(r)
     for stem, paths in sorted(layers.items()):
-        add(stem, stem.rsplit("/", 1)[1], "Armures portées", sorted(paths)[0], paths)
+        add(stem, stem.rsplit("/", 1)[1], "Armures portées", paths[0], paths)
 
     for r in sorted(rel - used):
         if r.endswith(".png") and "/textures/" in r:
