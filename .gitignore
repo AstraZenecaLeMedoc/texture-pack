@@ -1,3 +1,5 @@
 .DS_Store
 Thumbs.db
-catalogue.json
+__pycache__/
+# les textures sont hébergées sur R2
+packs/

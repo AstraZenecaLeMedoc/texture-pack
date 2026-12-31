@@ -15,9 +15,10 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tools/build_catalog.py
+      # seuls les fichiers du site sont publiés : les textures sont sur R2
+      - run: mkdir _site && cp index.html style.css app.js viewer.js format.js config.js catalogue.json _site/
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: .
+          path: _site
       - id: deploy
         uses: actions/deploy-pages@v4

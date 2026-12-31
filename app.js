@@ -1,7 +1,9 @@
 import { formatted, strip } from './format.js';
+import { PACKS_URL } from './config.js';
 
 const $ = id => document.getElementById(id);
-const url = (pack, path) => ['packs', pack, ...path.split('/')].map(encodeURIComponent).join('/');
+const BASE = PACKS_URL.replace(/\/+$/, '') || 'packs';
+const url = (pack, path) => [BASE, ...[pack, ...path.split('/')].map(encodeURIComponent)].join('/');
 const chosen = new Map();   // clé de l'objet -> choix (un seul pack par objet)
 let items = [], page = 0, cat = '', viewer = null, viewed = null;
 let size = { cols: 4, rows: 2, height: 260 };
@@ -79,7 +81,7 @@ function paladium() {
   return { armor, sword, plate, unlocked: !!(armor || sword) };
 }
 
-const loadImage = async src => { const img = new Image(); img.src = src; await img.decode(); return img; };
+const loadImage = async src => { const img = new Image(); img.crossOrigin = 'anonymous'; img.src = src; await img.decode(); return img; };
 
 // Épée et plastron avec le reflet de l'enchantement (teinte et défilement comme en jeu)
 async function drawGlint(canvas, item) {
@@ -130,7 +132,12 @@ async function drawGlint(canvas, item) {
 
 
 async function get(pack, path, type = 'blob') {
-  const r = await fetch(url(pack, path));
+  let r;
+  for (let wait = 500; ; wait *= 2) {   // R2 répond 429 quand on demande trop vite
+    r = await fetch(url(pack, path));
+    if (r.status !== 429 || wait > 8000) break;
+    await new Promise(done => setTimeout(done, wait));
+  }
   if (!r.ok) throw new Error(`Fichier introuvable : ${pack}/${path}`);
   return r[type]();
 }
@@ -173,6 +180,7 @@ async function draw(canvas, item) {
   if (item.cycle) return drawCycle(canvas, item);
   if (item.tint) return drawPotion(canvas, item);
   const img = new Image();
+  img.crossOrigin = 'anonymous';
   img.src = url(item.pack, item.preview);
   await img.decode();
   let w = img.width, h = img.height, frames = [0], time = 1;
@@ -266,7 +274,7 @@ function hud({ pack, all, part }) {
   for (const [name, x, y, w, h] of HUD) {
     const item = byName.get(name);
     if (!item) continue;
-    const node = el('button', { className: 'card piece' }, el('img', { src: url(item.pack, item.preview), alt: '' }),
+    const node = el('button', { className: 'card piece' }, el('img', { crossOrigin: 'anonymous', src: url(item.pack, item.preview), alt: '' }),
       el('span', { className: 'tip' }, name));
     node.setAttribute('aria-label', `${name}, ${strip(pack)}`);
     node.item = item;
@@ -484,7 +492,7 @@ function renderTabs() {
   $('tabs').replaceChildren(...['', ...names].map(name => {
     const icon = (prefer[name] && flat.find(i => prefer[name].test(i.name))) || flat.find(i => i.group === name);
     const tab = el('button', { title: name || 'Tout' },
-      ...(icon ? [el('img', { src: url(icon.pack, icon.preview), alt: '' })] : []),
+      ...(icon ? [el('img', { crossOrigin: 'anonymous', src: url(icon.pack, icon.preview), alt: '' })] : []),
       ...(MAIN.includes(name) ? [el('span', {}, name)] : icon ? [] : [(name || 'Tout').slice(0, 2)]));
     tab.setAttribute('aria-label', name || 'Tout');
     tab.setAttribute('aria-pressed', name === cat);
