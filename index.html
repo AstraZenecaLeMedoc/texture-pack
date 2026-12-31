@@ -4,31 +4,44 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Créateur de texture pack</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/pixelify-sans@5/400.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
-  <h1>Créateur de texture pack</h1>
+  <div class="top">
+  <input id="q" type="search" placeholder="Rechercher une texture..." aria-label="Rechercher">
   <div class="filters">
-    <input id="q" type="search" placeholder="Rechercher (ex. : sword)" aria-label="Rechercher">
-    <select id="cat" aria-label="Catégorie"></select>
-    <select id="pack" aria-label="Pack"></select>
+    <select id="pack" class="mc" aria-label="Pack"></select>
+    <label class="mc check"><input type="checkbox" id="animate" checked> Animations</label>
+    <label class="mc check"><input type="checkbox" id="novanilla"> Sans vanilla</label>
+    <button class="mc" id="theme">Thème sombre</button>
+    <button class="mc" id="toggle" aria-controls="side">Masquer mon pack</button>
   </div>
-  <label class="check"><input type="checkbox" id="animate" checked> Afficher les animations dans la bibliothèque</label>
-  <p id="status">Chargement…</p>
-  <div id="grid"></div>
-  <button id="more" hidden>Afficher plus</button>
+  </div>
+  <nav id="tabs" aria-label="Catégories"></nav>
+  <section class="panel">
+    <div class="bar"><span id="title">Tout</span><span id="status">Chargement…</span></div>
+    <div id="grid"></div>
+    <div class="pages">
+      <button id="prev" class="mc">Précédent</button>
+      <span id="page"></span>
+      <button id="next" class="mc">Suivant</button>
+    </div>
+  </section>
 </main>
-<aside>
+<aside id="side">
+  <button class="mc" id="close">Fermer</button>
   <div id="viewer"></div>
   <p id="viewing">Clique sur une armure ou une épée pour la voir.</p>
-  <button id="add" hidden></button>
+  <button id="layers" class="mc" hidden>Voir par étages</button>
+  <button id="add" class="mc" hidden></button>
   <label id="formLabel" hidden>Forme<select id="form"></select></label>
   <label id="animLabel" hidden>Animation<select id="anim"></select></label>
   <h2>Mon pack (<span id="count">0</span>)</h2>
   <label>Pack de base (facultatif)<select id="base"></select></label>
   <ul id="chosen"></ul>
-  <button id="dl" disabled>Télécharger le pack</button>
+  <button id="dl" class="mc" disabled>Télécharger le pack</button>
 </aside>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script type="importmap">

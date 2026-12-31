@@ -1,5 +1,6 @@
 // Aperçu 3D : mannequin, armures vanilla, modèles GeckoLib (format Bedrock), animations et .mcmeta
 import * as THREE from 'three';
+import { formatted } from './format.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = id => document.getElementById(id);
@@ -221,10 +222,237 @@ function layer(map, pieces) {
 
 const LAYER1 = [['head', 1], ['head', 1.5, [32, 0]], ['body', 1.01], ['rightArm', 1], ['leftArm', 1],
                 ['rightLeg', 1], ['leftLeg', 1]];                       // casque, plastron, bottes
+const PIECES = {
+  helmet: [['head', 1], ['head', 1.5, [32, 0]]],
+  chest: [['body', 1.01], ['rightArm', 1], ['leftArm', 1]],
+  leggings: [['body', 0.5], ['rightLeg', 0.5], ['leftLeg', 0.5]],
+  boots: [['rightLeg', 1], ['leftLeg', 1]],
+};
 const LAYER2 = [['body', 0.5], ['rightLeg', 0.5], ['leftLeg', 0.5]];    // jambières
+
+// Coffre vanilla / IronChest (simple ou double), d'après la disposition de sa texture
+async function chest(item, url) {
+  const skin = await texture(url(item.pack, item.preview), item.anim && url(item.pack, item.anim));
+  const wide = skin.tex.image.width === skin.tex.image.height * 2;
+  const tw = wide ? 128 : 64, w = wide ? 30 : 14;
+  const object = new THREE.Group();
+  for (const [size, center, uv] of [
+    [[w, 10, 14], [0, 5, 0], [0, 19]],      // cuve
+    [[w, 5, 14], [0, 11.5, 0], [0, 0]],     // couvercle
+    [[2, 4, 1], [0, 9, 7.5], [0, 0]],       // loquet
+  ]) {
+    const mesh = new THREE.Mesh(boxGeometry(size, boxUV(uv, size), tw, 64), material(skin.tex));
+    mesh.rotation.y = Math.PI;
+    mesh.position.set(...center);
+    object.add(mesh);
+  }
+  return { object, model: null, animations: {}, updates: [skin.animate] };
+}
+
+const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike'];
+
+// Texture de bloc : une image à la fois, même pour les très longues bandes animées
+async function frameTexture(item, path, url) {
+  const src = url(item.pack, path);
+  const img = await load('img:' + src, () => new THREE.ImageLoader().loadAsync(src));
+  const meta = [...item.files, ...(item.extra || [])].includes(path + '.mcmeta')
+    ? (await json(url(item.pack, path + '.mcmeta')).catch(() => ({}))).animation : null;
+  const w = meta?.width || img.width;
+  const h = meta?.height || Math.min(img.height, w);
+  // liquide qui coule : le jeu n'affiche qu'un quart de l'image sur une face
+  const crop = path.endsWith('_flowing.png') ? 2 : 1;
+  const count = Math.max(1, Math.floor(img.height / h));
+  const frames = meta?.frames || [...Array(count).keys()];
+  const canvas = Object.assign(document.createElement('canvas'), { width: w / crop, height: h / crop });
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  let current = -1;
+  const animate = t => {
+    const f = meta ? frames[Math.floor(t * 20 / (meta.frametime || 1)) % frames.length] : 0;
+    const index = f.index ?? f;
+    if (index === current) return;
+    current = index;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, index * h, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    tex.needsUpdate = true;
+  };
+  animate(0);
+  return { tex, animate };
+}
+
+// Ombrage des faces comme en jeu : +x, -x, +y, -y, +z, -z
+const SHADE = [0.65, 0.65, 1, 0.5, 0.82, 0.82];
+const lit = (map, face) => new THREE.MeshBasicMaterial({
+  map, alphaTest: 0.1, color: new THREE.Color().setScalar(SHADE[face]).convertSRGBToLinear(), side: THREE.DoubleSide,
+});
+
+// Pavé placé dans un bloc de 16 : chaque face prend la partie de texture correspondante
+function part(from, to, maps) {
+  const size = to.map((v, i) => v - from[i]);
+  const geo = new THREE.BoxGeometry(...size);
+  geo.translate(...from.map((v, i) => v + size[i] / 2 - (i === 1 ? 0 : 8)));
+  const pos = geo.attributes.position, uv = geo.attributes.uv;
+  for (let n = 0; n < pos.count; n++) {
+    const face = Math.floor(n / 4), x = pos.getX(n) + 8, y = pos.getY(n), z = pos.getZ(n) + 8;
+    if (face < 2) uv.setXY(n, (face ? z : 16 - z) / 16, y / 16);
+    else if (face < 4) uv.setXY(n, x / 16, (16 - z) / 16);
+    else uv.setXY(n, (face === 4 ? x : 16 - x) / 16, y / 16);
+  }
+  return new THREE.Mesh(geo, maps.map(lit));
+}
+
+function pyramid(side, bottom) {
+  const object = new THREE.Group();
+  const corners = [[-8, 0, 8], [8, 0, 8], [8, 0, -8], [-8, 0, -8]];
+  corners.forEach((a, n) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([...a, ...corners[(n + 1) % 4], 0, 16, 0], 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2));
+    object.add(new THREE.Mesh(geo, lit(side, [4, 0, 5, 1][n])));
+  });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), lit(bottom, 3));
+  floor.rotation.x = Math.PI / 2;
+  object.add(floor);
+  return object;
+}
+
+// Minerai : bloc et filon en 3D, objet 2D au-dessus
+async function mineral(item, url) {
+  const object = new THREE.Group(), parts = {}, updates = [];
+  const cube = async (name, faces, x) => {
+    const built = await blockModel({ ...item, cat: 'bloc', faces }, url);
+    built.object.position.x = x;
+    object.add(built.object);
+    updates.push(...built.updates);
+    parts[name] = built.object;
+  };
+  // endium : trois objets, en haut, à droite et en bas
+  if (item.stack) {
+    const spots = { top: [0, 24], right: [12, 12], bottom: [0, 0] };
+    parts.stack = {};
+    for (const [side, path] of Object.entries(item.stack)) {
+      const { tex, animate } = await frameTexture(item, path, url);
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(11, 11), material(tex));
+      plane.position.set(spots[side][0], spots[side][1], 0);
+      plane.rotation.y = Math.PI;
+      object.add(plane);
+      updates.push(animate);
+      parts.stack[side] = tex.image;
+    }
+    return { object, parts, model: null, animations: {}, updates };
+  }
+  if (item.faces) await cube('block', item.faces, 11);
+  if (item.ore) await cube('ore', { side: item.ore }, -11);
+  if (item.gem) {
+    const { tex, animate } = await frameTexture(item, item.gem, url);
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(11, 11), material(tex));
+    plane.position.y = 26;
+    plane.rotation.y = Math.PI;
+    object.add(plane);
+    updates.push(animate);
+    parts.gem = tex.image;
+  }
+  return { object, parts, model: null, animations: {}, updates };
+}
+
+async function blockModel(item, url) {
+  const loaded = new Map();
+  for (const path of new Set(Object.values(item.faces))) loaded.set(path, await frameTexture(item, path, url));
+  const map = role => loaded.get(item.faces[role] || item.faces.side).tex;
+  const object = new THREE.Group();
+  if (item.cat === 'Spike') {
+    object.add(pyramid(map('side'), map('bottom')));
+  } else if (item.cat === 'Enclume') {
+    const iron = Array(6).fill(map('side'));
+    const head = [...iron];
+    head[2] = map('top');
+    object.add(part([2, 0, 2], [14, 4, 14], iron), part([4, 4, 3], [12, 5, 13], iron),
+               part([6, 5, 4], [10, 10, 12], iron), part([3, 10, 0], [13, 16, 16], head));
+  } else if (item.faces.upper) {   // porte : deux panneaux de 3 d'épaisseur
+    for (const [role, y] of [['side', 0], ['upper', 16]]) {
+      const half = part([0, 0, 13], [16, 16, 16], Array(6).fill(map(role)));
+      half.position.set(0, y, -6.5);
+      object.add(half);
+    }
+  } else if (/trapdoor/.test(item.name)) {
+    object.add(part([0, 0, 0], [16, 3, 16], Array(6).fill(map('side'))));
+  } else {
+    object.add(part([0, 0, 0], [16, 16, 16],
+      ['side', 'side', 'top', 'bottom', 'front', 'side'].map(map)));
+  }
+  const updates = [...loaded.values()].map(t => t.animate);
+  return { object, model: null, animations: {}, updates };
+}
+
+// Multibloc 3 x 3 x 3, centré ; `explode` écarte les étages
+async function multiblock(item, url) {
+  const { blocks, layers } = item.multi;
+  const loaded = new Map(), kinds = {};
+  // texture absente du pack : gris, ou la couleur du liquide (le jeu garderait la texture par défaut)
+  const plain = code => new THREE.MeshBasicMaterial({
+    color: code !== 'L' ? 0x777777 : item.name === 'Grinder' ? 0xd9661c : 0x35c4dd,
+  });
+  for (const [code, faces] of Object.entries(blocks)) {
+    for (const path of Object.values(faces)) {
+      if (!loaded.has(path)) loaded.set(path, await frameTexture(item, path, url));
+    }
+    if (faces.side) {
+      kinds[code] = ['side', 'side', 'top', 'bottom', 'front', 'side'].map(r => loaded.get(faces[r] || faces.side).tex);
+    }
+  }
+  const object = new THREE.Group();
+  const floors = layers.map((rows, y) => {
+    const floor = new THREE.Group();
+    rows.forEach((row, z) => [...row].forEach((code, x) => {
+      const cube = part([0, 0, 0], [16, 16, 16], kinds[code] || Array(6).fill(null));
+      if (!kinds[code]) cube.material = plain(code);
+      cube.position.set((x - 1) * 16, 0, (z - 1) * 16);
+      floor.add(cube);
+    }));
+    floor.position.y = (y - 1) * 16 - 8;
+    object.add(floor);
+    return floor;
+  });
+  const explode = on => floors.forEach((f, y) => { f.position.y = (y - 1) * (on ? 44 : 16) - 8; });
+  return { object, explode, model: null, animations: {}, updates: [...loaded.values()].map(t => t.animate) };
+}
+
+// Reflet violet de l'enchantement, par-dessus les parties visibles de l'armure
+async function addGlint(built, src) {
+  const glint = (await load('glint:' + src, () => new THREE.TextureLoader().loadAsync(src))).clone();
+  glint.wrapS = glint.wrapT = THREE.RepeatWrapping;
+  glint.needsUpdate = true;
+  const time = { value: 0 }, meshes = [];
+  built.object.traverse(o => { if (o.isMesh) meshes.push(o); });
+  for (const mesh of meshes) {
+    mesh.add(new THREE.Mesh(mesh.geometry, new THREE.ShaderMaterial({
+      uniforms: { skin: { value: mesh.material.map }, glint: { value: glint }, time },
+      vertexShader: `varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform sampler2D skin; uniform sampler2D glint; uniform float time; varying vec2 vUv;
+        vec2 turn(vec2 p, float a) { return mat2(cos(a), sin(a), -sin(a), cos(a)) * p; }
+        void main() {
+          if (texture2D(skin, vUv).a < 0.1) discard;
+          vec3 a = texture2D(glint, turn(vUv * 0.6, 0.52) + vec2(0.0, time * 0.07)).rgb;
+          vec3 b = texture2D(glint, turn(vUv * 0.6, -0.52) + vec2(0.0, time * 0.11)).rgb;
+          gl_FragColor = vec4((a + b) * vec3(0.5, 0.25, 0.8), 1.0);
+        }`,
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+      side: mesh.material.side,
+    })));
+  }
+  built.updates.push(t => { time.value = t; });
+}
 
 // Construit l'objet 3D d'un choix du catalogue
 async function build(item, url) {
+  if (item.cat === 'Coffres') return chest(item, url);
+  if (item.cat === 'Minerais') return mineral(item, url);
+  if (item.multi) return multiblock(item, url);
+  if (item.faces) return blockModel(item, url);
   const file = end => {
     const path = item.files.find(f => f.endsWith(end));
     return path && url(item.pack, path);
@@ -238,6 +466,13 @@ async function build(item, url) {
     if (file('/animation.json')) animations = (await json(file('/animation.json'))).animations || {};
     updates.push(skin.animate);
     object.add(model.root);
+  } else if (item.pieces) {
+    for (const [path, kind] of Object.entries(item.pieces)) {
+      const meta = item.files.includes(path + '.mcmeta') && url(item.pack, path + '.mcmeta');
+      const skin = await texture(url(item.pack, path), meta);
+      object.add(layer(skin.tex, PIECES[kind]));
+      updates.push(skin.animate);
+    }
   } else if (item.cat === 'Armures portées') {
     for (const [suffix, pieces] of [['_1.png', LAYER1], ['_2.png', LAYER2]]) {
       if (!file(suffix)) continue;
@@ -262,8 +497,9 @@ function stage(width, height) {
   const camera = new THREE.PerspectiveCamera(35, width / height, 1, 1000);
   camera.position.set(35, 30, -75);
   camera.lookAt(0, 18, 0);
-  scene.add(mannequin());
-  return { renderer, scene, camera };
+  const dummy = mannequin();
+  scene.add(dummy);
+  return { renderer, scene, camera, dummy };
 }
 
 // Armure complète + idle ; sinon unequip
@@ -276,13 +512,21 @@ function defaults(animations) {
 
 export function createViewer(url, isArmor) {
   const box = $('viewer');
-  const main = stage(box.clientWidth, box.clientHeight);
+  const main = stage(box.clientWidth || 300, box.clientHeight || 300);
   main.renderer.setPixelRatio(devicePixelRatio);
   box.append(main.renderer.domElement);
   main.camera.position.set(55, 40, -125);   // assez loin pour voir les ailes
   const controls = new OrbitControls(main.camera, main.renderer.domElement);
   controls.target.set(0, 18, 0);
   controls.update();
+  // l'aperçu suit la taille de son cadre
+  new ResizeObserver(() => {
+    const { clientWidth: w, clientHeight: h } = box;
+    if (!w || !h) return;
+    main.renderer.setSize(w, h);
+    main.camera.aspect = w / h;
+    main.camera.updateProjectionMatrix();
+  }).observe(box);
 
   const thumb = stage(240, 300);
   let armor = null, weapon = null, start = performance.now(), queue = Promise.resolve(), request = 0;
@@ -290,6 +534,16 @@ export function createViewer(url, isArmor) {
   const option = name => new Option(name, name);
   const restart = () => { start = performance.now(); };
   $('form').onchange = $('anim').onchange = restart;
+
+  let exploded = false;
+  function layout() {   // multibloc assemblé, ou par étages et penché pour voir l'intérieur
+    armor.explode(exploded);
+    armor.object.position.set(0, 18, 0);
+    armor.object.scale.setScalar(exploded ? 0.42 : 0.55);
+    armor.object.rotation.x = exploded ? -rad(30) : 0;
+    $('layers').textContent = exploded ? 'Assembler' : 'Voir par étages';
+  }
+  $('layers').onclick = () => { exploded = !exploded; layout(); };
 
   function layersFor(built, form, anim, time) {
     const a = built.animations;
@@ -322,11 +576,13 @@ export function createViewer(url, isArmor) {
     restart();
   }
 
-  async function show(item) {
+  async function show(item, glint) {
     const wanted = ++request;
     const built = await build(item, url);
+    if (glint) await addGlint(built, url(glint.pack, glint.preview));
     if (wanted !== request) return;
-    if (isArmor(item)) {
+    const isProp = PROPS.includes(item.cat);
+    if (isArmor(item) || isProp) {
       if (armor) main.scene.remove(armor.object);
       armor = built;
       controlsFor(built);
@@ -336,14 +592,39 @@ export function createViewer(url, isArmor) {
       built.object.position.set(7, 13, -2);   // main droite
       built.object.rotation.x = rad(-40);       // lame vers l'avant
       built.object.scale.setScalar(0.7);        // échelle de display.json
+      if (armor?.prop) { main.scene.remove(armor.object); armor = null; }
     }
+    if (isProp) {   // coffres et blocs s'affichent seuls, face à la caméra
+      built.prop = true;
+      built.object.position.set(0, { Coffres: 7, Minerais: 1 }[item.cat] ?? 6, 0);
+      built.object.rotation.y = Math.PI;
+      built.object.scale.setScalar(item.cat === 'Minerais' ? 1.2 : 1.5);
+      if (item.faces?.upper) { built.object.position.y = 2; built.object.scale.setScalar(1); }
+      if (/trapdoor/.test(item.name)) built.object.position.y = 16;
+    }
+    $('layers').hidden = !armor?.explode;
+    if (built.explode) { exploded = false; layout(); }
+    main.dummy.visible = !isProp;
+    if (weapon) weapon.object.visible = !isProp;
     main.scene.add(built.object);
-    $('viewing').textContent = `${item.name} · ${item.pack}`;
+    $('viewing').replaceChildren(`${item.name} · `, formatted(item.pack),
+      ...(glint ? [' + enchantement (', formatted(glint.pack), ')'] : []));
   }
 
   // Modèle seul (arme, outil...), cadré automatiquement
   const solo = new THREE.Scene();
-  function renderAlone(object) {
+  function renderAlone(object, isProp) {
+    if (isProp) {
+      solo.add(object);
+      const bounds = new THREE.Box3().setFromObject(object, true);
+      const center = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3());
+      const half = Math.max(size.x, size.z, size.y * 0.62) * 0.95;
+      const camera = new THREE.OrthographicCamera(-half * 0.8, half * 0.8, half, -half, 1, 1000);
+      camera.position.set(90, 90, 160).add(center);
+      camera.lookAt(center);
+      thumb.renderer.render(solo, camera);
+      return void solo.remove(object);
+    }
     const tilted = new THREE.Group();
     tilted.add(object);
     tilted.rotation.x = rad(-45);   // en diagonale, comme une icône
@@ -376,11 +657,40 @@ export function createViewer(url, isArmor) {
     return { center: sphere.center, position: direction.multiplyScalar(sphere.radius * 3).add(sphere.center) };
   }
 
+  // Vignette d'un minerai : bloc en haut, filon en bas, objet à droite
+  function paintMineral(ctx, built) {
+    const { block, ore, gem, stack } = built.parts;
+    if (stack) {
+      ctx.imageSmoothingEnabled = false;
+      const spots = { top: [50, 30], right: [130, 110], bottom: [50, 190] };
+      for (const [side, img] of Object.entries(stack)) ctx.drawImage(img, ...spots[side], 90, 90);
+      return;
+    }
+    for (const [cube, y] of [[block, 6], [ore, 135]]) {
+      if (!cube) continue;
+      const home = cube.parent, x = cube.position.x;
+      cube.position.x = 0;
+      cube.rotation.y = Math.PI;
+      renderAlone(cube, true);
+      ctx.drawImage(thumb.renderer.domElement, 0, 30, 240, 240, 0, y, 165, 165);
+      cube.rotation.y = 0;
+      cube.position.x = x;
+      home.add(cube);
+    }
+    ctx.imageSmoothingEnabled = false;
+    if (gem) ctx.drawImage(gem, 148, 108, 90, 90);
+  }
+
   function paint(card, time) {
     const { built, item, canvas } = card;
     const { form, anim } = defaults(built.animations);
     built.updates.forEach(update => update(time));
     if (built.model) pose(built.model, layersFor(built, form, anim === 'idle' ? anim : '', time));   // sans idle : pose fixe
+    if (item.cat === 'Minerais') {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 240, 300);
+      return paintMineral(ctx, built);
+    }
     if (isArmor(item)) {
       thumb.scene.add(built.object);
       card.view ||= frameArmor(built.object);
@@ -389,7 +699,7 @@ export function createViewer(url, isArmor) {
       thumb.renderer.render(thumb.scene, thumb.camera);
       thumb.scene.remove(built.object);
     } else {
-      renderAlone(built.object);
+      renderAlone(built.object, PROPS.includes(item.cat));
     }
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, 240, 300);
