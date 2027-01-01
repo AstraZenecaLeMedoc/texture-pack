@@ -50,8 +50,8 @@ def fingerprint(path):
 
 STICKS = {"damagestick", "hyperjumpstick", "teleportstick", "healstick", "jumpstick",
           "speedstick", "stickofgod", "strenghtstick"}
-CHESTS = re.compile(r"assets/(minecraft/textures/entity/chest/(?!.*Copie)|ironchest/textures/model/|"
-                    r"palamod/textures/models/[^/]*Chest\.png)")
+CHESTS = re.compile(r"assets/(minecraft/textures/entity/chest/(?!.*copie)|ironchest/textures/model/|"
+                    r"palamod/textures/models/[^/]*chest\.png)")
 
 # Vanilla conservé quand on retire le reste : obsidienne, enclumes, minerais, bedrock, potions
 KEPT_VANILLA = re.compile(r"assets/minecraft/textures/("
@@ -60,6 +60,7 @@ KEPT_VANILLA = re.compile(r"assets/minecraft/textures/("
     r"|misc/enchanted_item_glint)\.png")
 
 def is_vanilla(path):
+    path = path.lower()
     return path.startswith("assets/minecraft/") and not KEPT_VANILLA.match(path.removesuffix(".mcmeta"))
 
 def machines(rel):
@@ -114,25 +115,34 @@ def machines(rel):
     for name, side, front, top in simple:
         faces = {role: m + stem + ".png" for role, stem in (("side", side), ("front", front), ("top", top))
                  if stem and m + stem + ".png" in rel}
-        if "side" in faces:
-            yield "Machines", name, {"faces": faces}, set(faces.values())
+        if "side" not in faces: continue
+        fields, own = {"faces": faces}, set(faces.values())
+        if front and front.endswith("_front_on"):   # allumée / éteinte, en alternance
+            states = [r for r in (m + front + ".png", m + front.removesuffix("on") + "off.png") if r in rel]
+            if states:
+                faces["front"] = states[0]
+                own |= set(states)
+                if len(states) == 2: fields["states"] = states
+        yield "Machines", name, fields, own
 
 def block_models(rel):
-    """Obsidiennes, enclumes et spikes : (catégorie, nom, faces, autres fichiers)."""
+    """Obsidiennes, enclumes, spikes, cave blocks et slime pads : (catégorie, nom, faces, autres fichiers)."""
     vanilla = "assets/minecraft/textures/blocks/"
     if vanilla + "obsidian.png" in rel:
         yield "Obsidienne", "obsidian", {"side": vanilla + "obsidian.png"}, []
     if vanilla + "bedrock.png" in rel:
         yield "Obsidienne", "bedrock", {"side": vanilla + "bedrock.png"}, []
     palamod = "assets/palamod/textures/blocks/"
-    lower, upper = (palamod + f"decorative/obsidianBlockDoor_{n}.png" for n in ("lower", "upper"))
+    lower, upper = (palamod + f"decorative/obsidianblockdoor_{n}.png" for n in ("lower", "upper"))
     if lower in rel and upper in rel:
         yield "Obsidienne", "obsidian_door", {"side": lower, "upper": upper}, []
-    if palamod + "decorative/obsidianTrapDoor.png" in rel:
-        yield "Obsidienne", "obsidian_trapdoor", {"side": palamod + "decorative/obsidianTrapDoor.png"}, []
+    if palamod + "decorative/obsidiantrapdoor.png" in rel:
+        yield "Obsidienne", "obsidian_trapdoor", {"side": palamod + "decorative/obsidiantrapdoor.png"}, []
     for r in sorted(rel):
         if r.startswith(palamod + "caveblock/") and r.endswith(".png"):
-            yield "Obsidienne", Path(r).stem, {"side": r}, []
+            yield "Pillage", Path(r).stem, {"side": r}, []
+        if r.startswith(palamod + "slime/") and r.endswith(".png"):
+            yield "Slime Pad", Path(r).stem, {"side": r}, []
     top = vanilla + "anvil_top_damaged_0.png"
     if vanilla + "anvil_base.png" in rel and top in rel:
         damaged = [r for r in (vanilla + f"anvil_top_damaged_{n}.png" for n in (1, 2)) if r in rel]
@@ -158,13 +168,26 @@ def block_models(rel):
     for name, faces in spikes.items():
         if "side" in faces: yield "Spike", name, faces, []
 
-# Armures à modèle propre au mod (disposition de texture identique à un joueur)
+# Armures : un ensemble réunit ses modèles (3D ou portés) et ses objets.
+# Modèles propres au mod (disposition de texture identique à un joueur) : ensemble -> (nom, fichiers)
 CUSTOM_ARMORS = {
-    "Set Slimy + Jump + Travel": {"Slimy_Helmet": "helmet", "JumpArmor": "chest",
-                                  "travel_leggings": "leggings", "travel_boots": "boots"},
-    "HoodHelmet": {"HoodHelmet": "helmet"},
-    "ScubaArmor": {"ScubaArmor": "helmet"},
+    "travel": ("Set Slimy + Jump + Travel", {"slimy_helmet": "helmet", "jumparmor": "chest",
+                                             "travel_leggings": "leggings", "travel_boots": "boots"}),
+    "travel_hood": ("HoodHelmet", {"hoodhelmet": "helmet"}),
+    "travel_scuba": ("ScubaArmor", {"scubaarmor": "helmet"}),
 }
+TRAVEL = {"travel_slimy": ("travel", "helmet"), "travel_jumpchest": ("travel", "chestplate"),
+          "travel_leggings": ("travel", "leggings"), "travel_boots": ("travel", "boots"),
+          "travel_hood": ("travel_hood", "helmet"), "travel_scuba": ("travel_scuba", "helmet")}
+
+def armor_piece(path):
+    """(ensemble, emplacement, niveau) d'un objet d'armure, sinon None. Chemin en minuscules."""
+    if "/textures/items/" not in path or not path.endswith(".png"): return None
+    name = path.rsplit("/", 1)[1][:-4]
+    if name.startswith("empty_armor_slot") or "placeholder" in name: return None   # pas des armures
+    if name in TRAVEL: return (*TRAVEL[name], None)
+    m = re.fullmatch(r"(.+?)_(helmet|chestplate|leggings|boots)(?:_level_(\d))?(?:_overlay)?", name)
+    return (m[1], m[2], int(m[3]) if m[3] else None) if m else None
 
 def minerals(rel):
     """(nom, {block, ore, gem}) : bloc, filon et objet 2D d'un même minerai."""
@@ -177,7 +200,7 @@ def minerals(rel):
             block = {role: f"{mc}blocks/quartz_block_{role}.png" for role in ("side", "top", "bottom")}
         yield name, block, f"{mc}blocks/{name}_ore.png", f"{mc}items/{gem}.png"
     modded = [("amethyst", "amethyst/amethyst_block", "amethyst_ingot"),
-              ("titane", "titane/Titane_Block", "titane_ingot"),
+              ("titane", "titane/titane_block", "titane_ingot"),
               ("paladium", "paladium/paladium_block", "paladium_ingot"),
               ("paladium_green", "gpaladium/gpaladium_block", "paladium_green_ingot"),
               ("findium", "findium/findium_block", "findium"),
@@ -187,25 +210,25 @@ def minerals(rel):
 
 PALAMOD_ITEMS = "assets/palamod/textures/items/"
 BY_PATH = [(cat, re.compile(PALAMOD_ITEMS + pattern + r"\.png$")) for cat, pattern in [
-    ("Hammers", r"hammer/[^/]+"), ("Fastswords", r"fastsword/[^/]+"),
+    ("Hammers", r"hammer/[^/]+"), ("Fastswords", r"fastsword/[^/]+"), ("Broadswords", r"broadsword/[^/]+"),
     ("Builder wands", r"builder_wand_(amethyst|endium|paladium|titane)"),
     ("Potion launcher", r"weapons/potion_launcher"), ("Deltaplane", r"hangglider"),
-    ("Backpacks", r"[^/]*backpack"), ("Infernal Knocker", r"InfernalKnocker"),
-    ("Aimant", r"magnet"), ("Boule de neige", r"bionic_snowball"), ("Dynamites", r"explosive/[^/]+")]]
+    ("Backpacks", r"[^/]*backpack"), ("Infernal Knocker", r"infernalknocker"),
+    ("Aimant", r"magnet"), ("Boule de neige", r"bionic_snowball"),
+    ("Pillage", r"explosive/[^/]+"), ("Pillage", r"(unclaimfinder/)?[^/]*unclaimfinder[^/]*")]]
 
 def category(name, path):
+    """Chemin en minuscules."""
     for cat, pattern in BY_PATH:
         if pattern.match(path): return cat
+    if CHESTS.match(path): return "Coffres"   # avant « models » : les coffres Paladium y sont rangés
     if "/textures/models/" in path: return "Autres"   # accessoires portés (sword_hat...)
     if path == "assets/minecraft/textures/misc/enchanted_item_glint.png": return "Enchanted item glint"
-    if CHESTS.match(path): return "Coffres"
     if name.lower() in STICKS and "/items/" in path: return "Sticks"
     if path.startswith("assets/palavanillagui/textures/gui/hotbar/"): return "Interface"
+    if "/gui/" in path: return "Autres"
     n = name.lower()
-    for key, words in [("Épées", ["sword"]), ("Pioches", ["pickaxe"]), ("Haches", ["_axe"]),
-                       ("Pelles", ["shovel"]), ("Casques", ["helmet", "hood"]),
-                       ("Plastrons", ["chestplate", "jumpchest"]), ("Jambières", ["leggings"]),
-                       ("Bottes", ["boots"])]:
+    for key, words in [("Épées", ["sword"]), ("Pioches", ["pickaxe"]), ("Haches", ["_axe"]), ("Pelles", ["shovel"])]:
         if any(w in n for w in words):
             return key
     if "/blocks/" in path: return "Blocs"
@@ -221,35 +244,69 @@ packs = sorted((p for p in PACKS.iterdir() if p.is_dir()),
 for number, pack in enumerate(packs):
     progress("1/3 Lecture des packs", number, len(packs))
     files = [p for p in sorted(pack.rglob("*")) if keep(p)]
-    rel = {p.relative_to(pack).as_posix() for p in files}
-    rel = {r for r in rel if not filtre.exclu(r, allowed)}
-    manifests[pack.name] = sorted(rel - {"pack.mcmeta"})
-    used = set()
+    # Les packs n'écrivent pas les noms avec les mêmes majuscules : on compare tout en minuscules,
+    # puis on remet les vrais noms à la fin.
+    real = {r.lower(): r for r in (p.relative_to(pack).as_posix() for p in files) if not filtre.exclu(r, allowed)}
+    rel = set(real)
+    manifests[pack.name] = sorted(r for r in real.values() if r.lower() != "pack.mcmeta")
+    used, first_item = set(), len(items)
+    stem = lambda r: Path(real[r]).stem
 
-    def add(key, name, cat, preview, paths):
+    def add(key, name, cat, preview, paths, **fields):
         items.append({"pack": pack.name, "key": key, "name": name, "cat": cat,
                       "preview": preview, "anim": preview + ".mcmeta" if preview + ".mcmeta" in rel else None,
-                      "files": sorted(paths)})
+                      "files": sorted(paths), **fields})
         used.update(paths)
+
+    def meta(paths):
+        return set(paths) | {r + ".mcmeta" for r in paths if r + ".mcmeta" in rel}
+
+    # Marteau Ancient : le modèle normal, puis un modèle animé par pierre
+    hammer = "assets/palamod/textures/items/ancient_hammer/"
+    folder = lambda d: {r for r in rel if r.rsplit("/", 1)[0] == d}
+    if hammer + "normal/model.json" in rel and hammer + "normal/texture.png" in rel:
+        add(hammer + "normal", "ancient_hammer (3D)", "Hammers", hammer + "normal/texture.png", folder(hammer + "normal"))
+    for stone in ("chaos", "fortune", "invisibility", "jobs", "power", "teleportation"):
+        anim = f"{hammer}effect/{stone}/anim"
+        if anim + "/model.json" in rel and anim + "/texture.png" in rel:
+            paths = folder(anim) | folder(f"{hammer}effect/{stone}/player")
+            paths |= meta({r for r in (f"{hammer}evolve/legendarystone_{stone}.png",) if r in rel})
+            # modèle commun aux six : copié avec le choix, sans les mettre en concurrence
+            also = [r for r in (hammer + "evolve/model.json",) if r in rel]
+            add(anim, f"ancient_hammer {stone} (3D)", "Hammers", anim + "/texture.png", paths, also=also)
 
     # Modèles 3D : un dossier avec model.json = un seul choix
     for d in sorted({r.rsplit("/", 1)[0] for r in rel if r.endswith("/model.json") and "/models/" in r}):
         parts = d.split("/")
-        if parts[-1] in {"bien", "Bleu"}:   # variantes de travail
+        if parts[-1] in {"bien", "bleu"}:   # variantes de travail
             used.update(r for r in rel if r.startswith(d + "/"))
             continue
-        paths = [r for r in rel if r.rsplit("/", 1)[0] == d]
-        name = " ".join(parts[parts.index("models") + 2:]) or parts[-1]
-        is_armor = "armor" in parts
-        if not is_armor:  # joindre l'icône 2D du même nom
+        paths = list(folder(d))
+        shown = real[d + "/model.json"].rsplit("/", 1)[0].split("/")
+        name = " ".join(shown[parts.index("models") + 2:]) or shown[-1]
+        preview = d + "/texture.png" if d + "/texture.png" in rel else None
+        if "armor" in parts:
+            if not preview: continue
+            where = parts[parts.index("armor") + 1:]
+            level = re.fullmatch(r"level_(\d)", where[-1])
+            add(f"armor:{where[0]}:{level[1] if level else 0}", name + " (3D)", "Armures", preview, paths,
+                set=where[0], level=int(level[1]) if level else None, m="3d")
+        else:   # joindre l'icône 2D du même nom
             icon = f"assets/{parts[1]}/textures/items/{parts[-1]}.png"
             if icon in rel:
-                paths += [r for r in (icon, icon + ".mcmeta") if r in rel]
-        preview = next((r for r in paths if r.endswith("/texture.png")), None)
-        if not is_armor:
-            preview = next((r for r in paths if "/textures/items/" in r and r.endswith(".png")), preview)
-        if preview:
-            add(d, name + " (3D)", "Armures 3D" if is_armor else category(name, d), preview, paths)
+                paths += meta({icon})
+                preview = icon
+            if preview: add(d, name + " (3D)", category(name, d), preview, paths)
+
+    # Objets d'armure : une case par pièce
+    pieces = {}
+    for r in sorted(rel - used):
+        found = armor_piece(r)
+        if found: pieces.setdefault(found, []).append(r)
+    for (armor, slot, level), paths in pieces.items():
+        preview = next((r for r in paths if not r.endswith("_overlay.png")), paths[0])
+        add(f"armor:{armor}:{level or 0}:{slot}", stem(preview), "Armures", preview, meta(paths),
+            set=armor, slot=slot, level=level)
 
     for name, block, ore, gem in minerals(rel):
         faces = {role: r for role, r in block.items() if r in rel}
@@ -257,63 +314,64 @@ for number, pack in enumerate(packs):
                  "ore": ore if ore in rel else None, "gem": gem if gem in rel else None}
         paths = set(faces.values()) | {r for r in (parts["ore"], parts["gem"]) if r}
         if not paths: continue
-        paths |= {f + ".mcmeta" for f in paths if f + ".mcmeta" in rel}
-        add(f"Minerais:{name}", name, "Minerais", parts["gem"] or parts["ore"] or faces["side"], paths)
-        items[-1].update(parts)
+        add(f"Minerais:{name}", name, "Minerais", parts["gem"] or parts["ore"] or faces["side"], meta(paths), **parts)
 
-    endium = {side: f"{PALAMOD_ITEMS}materials/endium_{stem}.png"
-              for side, stem in (("top", "nugget"), ("right", "ingot"), ("bottom", "fragment"))}
+    endium = {side: f"{PALAMOD_ITEMS}materials/endium_{part}.png"
+              for side, part in (("top", "nugget"), ("right", "ingot"), ("bottom", "fragment"))}
     endium = {side: r for side, r in endium.items() if r in rel}
     if endium:
-        paths = set(endium.values())
-        paths |= {f + ".mcmeta" for f in paths if f + ".mcmeta" in rel}
-        add("Minerais:endium", "endium", "Minerais", endium.get("right") or next(iter(endium.values())), paths)
-        items[-1]["stack"] = endium
+        add("Minerais:endium", "endium", "Minerais", endium.get("right") or next(iter(endium.values())),
+            meta(endium.values()), stack=endium)
 
     bow = [r for r in (f"{PALAMOD_ITEMS}weapons/paladium_bow{n}.png" for n in ("", "_0", "_1", "_2")) if r in rel]
     if bow:
-        add("arc:paladium", "paladium_bow", "Arc", bow[0], bow + [r + ".mcmeta" for r in bow if r + ".mcmeta" in rel])
-        items[-1]["cycle"] = bow
+        add("arc:paladium", "paladium_bow", "Arc", bow[0], meta(bow), cycle=bow)
 
     bottle, liquid = (f"assets/minecraft/textures/items/potion_{n}.png" for n in ("bottle_splash", "overlay"))
     if bottle in rel and liquid in rel:
-        paths = [bottle, liquid] + [r + ".mcmeta" for r in (bottle, liquid) if r + ".mcmeta" in rel]
         for label, tint in (("de soin", "#f82423"), ("de poison", "#4e9331")):
-            add("potion", f"potion_jetable {label}", "Potions", bottle, paths)
-            items[-1].update(overlay=liquid, tint=tint)
+            add("potion", f"potion_jetable {label}", "Potions", bottle, meta([bottle, liquid]), overlay=liquid, tint=tint)
 
-    for name, wanted in CUSTOM_ARMORS.items():
-        pieces = {f"assets/palamod/textures/models/{stem}.png": kind for stem, kind in wanted.items()}
-        pieces = {r: kind for r, kind in pieces.items() if r in rel}
-        if pieces:
-            add(f"armor:{name}", name, "Armures portées", next(iter(pieces)), pieces)
-            items[-1]["pieces"] = pieces
+    for armor, (name, wanted) in CUSTOM_ARMORS.items():
+        skins = {f"assets/palamod/textures/models/{skin}.png": kind for skin, kind in wanted.items()}
+        skins = {r: kind for r, kind in skins.items() if r in rel}
+        if skins:
+            add(f"armor:{armor}:0", name, "Armures", next(iter(skins)), skins, set=armor, m="custom", pieces=skins)
 
     for cat, name, fields, own in machines(rel):
-        paths = own | {f + ".mcmeta" for f in own if f + ".mcmeta" in rel}
-        add(f"{cat}:{name}", name, cat, fields.get("preview") or fields["faces"]["side"], paths)
-        items[-1].update(fields)
+        add(f"{cat}:{name}", name, cat, fields.get("preview") or fields["faces"]["side"], meta(own),
+            **{k: v for k, v in fields.items() if k != "preview"})
 
     for cat, name, faces, extra in block_models(rel - used):
-        paths = set(faces.values()) | set(extra)
-        paths |= {f + ".mcmeta" for f in paths if f + ".mcmeta" in rel}
-        add(f"{cat}:{name}", name, cat, faces["side"], paths)
-        items[-1]["faces"] = faces
+        add(f"{cat}:{name}", name, cat, faces["side"], meta(set(faces.values()) | set(extra)), faces=faces)
 
     # Armures classiques portées : calques _1 et _2 (images deux fois plus larges que hautes)
     layers = {}
     for r in sorted(rel - used):
-        m = re.match(r"(.*/textures/models/.+?)_([12])\.png$", r)
-        if m and is_layer(pack / r): layers.setdefault(m[1], []).append(r)
-    for stem, paths in sorted(layers.items()):
-        add(stem, stem.rsplit("/", 1)[1], "Armures portées", paths[0], paths)
+        m = re.fullmatch(r".*/textures/models/(?:armor/)?([^/]+?)_[12](_overlay)?\.png", r)
+        if m and (m[2] or is_layer(pack / real[r])):
+            layers.setdefault(m[1], []).append(r)
+    for name, paths in sorted(layers.items()):
+        base = [r for r in paths if not r.endswith("_overlay.png")]
+        if not base: continue
+        armor = re.sub(r"_(armor|layer)$", "", name)
+        add(f"armor:{armor}:0", stem(base[0])[:-2], "Armures", base[0], meta(paths), set=armor, m="worn")
 
     for r in sorted(rel - used):
         if r.endswith(".png") and "/textures/" in r:
-            name = Path(r).stem
+            name = stem(r)
             cat = category(name, r)
-            if cat in ("Hammers", "Fastswords"): name = f"{cat[:-1].lower()}_{name}"
-            add(r, name, cat, r, [x for x in (r, r + ".mcmeta") if x in rel])
+            if cat in ("Hammers", "Fastswords", "Broadswords"): name = f"{cat[:-1].lower()}_{name}"
+            add(r, name, cat, r, meta([r]))
+
+    def actual(value):   # remet les majuscules d'origine
+        if isinstance(value, str): return real.get(value, value)
+        if isinstance(value, list): return [actual(v) for v in value]
+        if isinstance(value, dict): return {actual(k): actual(v) for k, v in value.items()}
+        return value
+    for item in items[first_item:]:
+        for field in item.keys() - {"pack", "key", "name", "cat", "set", "slot", "m"}:
+            item[field] = actual(item[field])
 
 progress("1/3 Lecture des packs", len(packs), len(packs))
 
@@ -334,7 +392,7 @@ for item in items:
     item["vanilla"] = all(is_vanilla(f) for f in paths)
     # plus de catégorie « Autres », et l'interface se limite à la barre du joueur
     if item["cat"] == "Autres" or any("/textures/items/patern/" in f or ("/gui/" in f and not
-            f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in paths):
+            f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in map(str.lower, paths)):
         continue
     pack = item["pack"]
     if not any(f.startswith("assets/minecraft/") for f in paths):
@@ -352,7 +410,8 @@ number = {name: n for n, name in enumerate(names)}
 shared = {}
 for item in groups.values():
     pack = item.pop("pack")
-    refs = sorted(set(item["files"]) | set(item.get("extra", [])) | ({item["anim"]} if item["anim"] else set()))
+    refs = sorted(set(item["files"]) | set(item.get("extra", [])) | set(item.get("also", []))
+                  | ({item["anim"]} if item["anim"] else set()))
     refs = [r for r in refs if (pack, r) in prints]
     hashes = {r: prints[pack, r] for r in refs}
     identity = json.dumps([item, hashes], sort_keys=True, ensure_ascii=False)
@@ -384,11 +443,12 @@ if DATA.exists(): shutil.rmtree(DATA)
 by_cat = {}
 for n, entry in enumerate(sorted(shared.values(), key=lambda e: e["p"][0])):
     entry["id"] = n
-    by_cat.setdefault(entry["cat"], []).append({k: v for k, v in entry.items() if v not in (None, False)})
+    # « is not » et non « not in » : 0 == False en Python, et le premier objet a le numéro 0
+    by_cat.setdefault(entry["cat"], []).append({k: v for k, v in entry.items() if v is not None and v is not False})
 
 # icônes des onglets : quelques textures 2D, pour ne pas charger les catégories au démarrage
-PREFER = [r"paladiumCore|_backpack", r"ancient_chestplate|endium_chestplate", r"titane_chestplate|_chestplate",
-          r"paladium_chestplate|_helmet", r"paladium_pickaxe|_pickaxe", r"paladium_sword|_sword", r"StickOfGod|Stick$"]
+PREFER = [r"paladiumCore|_backpack", r"paladium_pickaxe|_pickaxe", r"paladium_sword|_sword", r"StickOfGod|Stick$",
+          r"^dynamite$", r"slime_green"]
 index = {"packs": names, "cats": {}, "icons": []}
 size, biggest = 0, 0
 for n, (cat, entries) in enumerate(sorted(by_cat.items())):

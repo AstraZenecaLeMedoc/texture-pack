@@ -249,7 +249,8 @@ async function chest(item, url) {
   return { object, model: null, animations: {}, updates: [skin.animate] };
 }
 
-const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike'];
+// objets posés seuls (sans mannequin) : les blocs, quelle que soit leur catégorie, et les coffres
+const isBlock = item => !!item.faces || !!item.multi || ['Minerais', 'Coffres'].includes(item.cat);
 
 // Texture de bloc : une image à la fois, même pour les très longues bandes animées
 async function frameTexture(item, path, url) {
@@ -260,7 +261,7 @@ async function frameTexture(item, path, url) {
   const w = meta?.width || img.width;
   const h = meta?.height || Math.min(img.height, w);
   // liquide qui coule : le jeu n'affiche qu'un quart de l'image sur une face
-  const crop = path.endsWith('_flowing.png') ? 2 : 1;
+  const crop = path.toLowerCase().endsWith('_flowing.png') ? 2 : 1;
   const count = Math.max(1, Math.floor(img.height / h));
   const frames = meta?.frames || [...Array(count).keys()];
   const canvas = Object.assign(document.createElement('canvas'), { width: w / crop, height: h / crop });
@@ -361,7 +362,7 @@ async function mineral(item, url) {
 }
 
 async function blockModel(item, url) {
-  const loaded = await textures(item, Object.values(item.faces), url);
+  const loaded = await textures(item, [...Object.values(item.faces), ...(item.states || [])], url);
   const map = role => loaded.get(item.faces[role] || item.faces.side).tex;
   const object = new THREE.Group();
   if (item.cat === 'Spike') {
@@ -378,6 +379,8 @@ async function blockModel(item, url) {
       half.position.set(0, y, -6.5);
       object.add(half);
     }
+  } else if (item.cat === 'Slime Pad') {   // une plaque fine
+    object.add(part([0, 0, 0], [16, 4, 16], Array(6).fill(map('side'))));
   } else if (/trapdoor/.test(item.name)) {
     object.add(part([0, 0, 0], [16, 3, 16], Array(6).fill(map('side'))));
   } else {
@@ -385,6 +388,10 @@ async function blockModel(item, url) {
       ['side', 'side', 'top', 'bottom', 'front', 'side'].map(map)));
   }
   const updates = [...loaded.values()].map(t => t.animate);
+  if (item.states) {   // machine allumée puis éteinte
+    const front = object.children[0].material[4];
+    updates.push(t => { front.map = loaded.get(item.states[Math.floor(t / 1.5) % 2]).tex; });
+  }
   return { object, model: null, animations: {}, updates };
 }
 
@@ -452,7 +459,7 @@ async function build(item, url) {
   if (item.multi) return multiblock(item, url);
   if (item.faces) return blockModel(item, url);
   const file = end => {
-    const path = item.files.find(f => f.endsWith(end));
+    const path = item.files.find(f => f.toLowerCase().endsWith(end));
     return path && url(item.pack, path);
   };
   const object = new THREE.Group(), updates = [];
@@ -475,7 +482,7 @@ async function build(item, url) {
       object.add(layer(skin.tex, PIECES[kind]));
       updates.push(skin.animate);
     }
-  } else if (item.cat === 'Armures portées') {
+  } else if (item.m === 'worn') {
     for (const [suffix, pieces] of [['_1.png', LAYER1], ['_2.png', LAYER2]]) {
       if (!file(suffix)) continue;
       const skin = await texture(file(suffix));
@@ -583,7 +590,7 @@ export function createViewer(url, isArmor) {
     const built = await build(item, url);
     if (glint) await addGlint(built, url(glint.pack, glint.preview));
     if (wanted !== request) return;
-    const isProp = PROPS.includes(item.cat);
+    const isProp = isBlock(item);
     if (isArmor(item) || isProp) {
       if (armor) main.scene.remove(armor.object);
       armor = built;
@@ -701,7 +708,7 @@ export function createViewer(url, isArmor) {
       thumb.renderer.render(thumb.scene, thumb.camera);
       thumb.scene.remove(built.object);
     } else {
-      renderAlone(built.object, PROPS.includes(item.cat));
+      renderAlone(built.object, isBlock(item));
     }
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, 240, 300);

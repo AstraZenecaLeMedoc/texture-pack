@@ -7,7 +7,7 @@ const hashUrl = hash => `${BASE}/${hash.slice(0, 2)}/${hash}`;   // chaque conte
 const hashes = new Map();   // pack + chemin -> empreinte, pour les objets affichés
 const url = (pack, path) => hashUrl(hashes.get(pack + '\n' + path) || '00missing');
 const chosen = new Map();   // clé de l'objet -> choix (un seul pack par objet)
-let items = [], page = 0, cat = 'Armures portées', viewer = null, viewed = null;
+let items = [], page = 0, cat = 'Armures', viewer = null, viewed = null;
 let index = null, drawing = 0;
 const loaded = new Map();   // catégorie -> objets
 
@@ -44,19 +44,22 @@ let size = { cols: 4, rows: 2, height: 260 };
 const TILE = 130, HEADER = 40;
 
 // Catégories affichées dans les onglets ; celles-ci sont rangées par pack
-const MERGE = { Bottes: 'Items armure', Casques: 'Items armure', Plastrons: 'Items armure', 'Jambières': 'Items armure',
-                Pelles: 'Outils', Pioches: 'Outils', Haches: 'Outils', Hammers: 'Outils',
-                Fastswords: 'Outils', 'Builder wands': 'Outils', 'Épées': 'PvP', 'Potion launcher': 'PvP', Arc: 'PvP',
+const MERGE = { Pelles: 'Outils', Pioches: 'Outils', Haches: 'Outils', Hammers: 'Outils', Fastswords: 'Outils',
+                Broadswords: 'Outils', 'Builder wands': 'Outils', 'Épées': 'PvP', 'Potion launcher': 'PvP', Arc: 'PvP',
                 Deltaplane: 'PvP', Backpacks: 'PvP', 'Infernal Knocker': 'PvP', Potions: 'PvP', Aimant: 'PvP',
-                'Boule de neige': 'PvP', Dynamites: 'PvP' };
+                'Boule de neige': 'PvP' };
 // Ordre des objets à l'intérieur d'un pack
-const ORDER = ['Pioches', 'Haches', 'Pelles', 'Hammers', 'Fastswords', 'Builder wands',
+const ORDER = ['Pioches', 'Haches', 'Pelles', 'Hammers', 'Fastswords', 'Broadswords', 'Builder wands',
                'Épées', 'Potion launcher', 'Arc', 'Deltaplane', 'Backpacks', 'Infernal Knocker', 'Potions', 'Aimant',
-               'Boule de neige', 'Dynamites'];
+               'Boule de neige'];
 const rank = i => (ORDER.indexOf(i.cat) + 1) || ORDER.length + 1;
 const GLINT = 'Enchanted item glint';
-const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike'];   // objets 3D posés seuls
-const MAIN = ['Armures portées', 'Armures 3D', 'Items armure', 'Outils', 'PvP', 'Sticks', ...PROPS, GLINT, 'Interface'];
+const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike', 'Slime Pad'];   // objets 3D posés seuls
+const MAIN = ['Armures', 'Outils', 'PvP', 'Pillage', 'Sticks', ...PROPS, GLINT, 'Interface'];
+const SLOTS = ['helmet', 'chestplate', 'leggings', 'boots'];
+const SETS = ['ancient', 'endium', 'paladium', 'paladium_green', 'titane', 'amethyst', 'mixed_endium', 'travel',
+              'travel_hood', 'travel_scuba'];   // les autres ensuite, par nom
+const levels = new Map();   // case d'armure -> niveau affiché
 const removed = item => item.vanilla && $('novanilla').checked;
 
 // Barre du joueur : [texture, x, y, largeur, hauteur] sur une zone de 182 x 76
@@ -78,7 +81,7 @@ const narrow = matchMedia('(max-width: 800px)');
 function fit() {
   const { clientWidth: w, clientHeight: h } = $('grid');
   if (!w || !h) return false;
-  const next = { cols: Math.max(1, Math.floor(w / 104)), rows: Math.max(1, Math.floor(h / TILE)), height: h };
+  const next = { cols: Math.max(1, Math.floor(w / (cat === 'Armures' ? 136 : 104))), rows: Math.max(1, Math.floor(h / TILE)), height: h };
   if (next.cols === size.cols && next.rows === size.rows && next.height === size.height) return false;
   size = next;
   return true;
@@ -99,21 +102,27 @@ function setTheme(dark) {
   try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch {}
 }
 
-const isArmor = i => i.cat.startsWith('Armures');
-const is3D = i => isArmor(i) || PROPS.includes(i.cat) || i.files.some(f => f.endsWith('/model.json'));
+const isArmor = i => !!i.m;   // un modèle d'armure (3D ou portée), pas un objet
+const hasModel = i => i.files.some(f => f.toLowerCase().endsWith('/model.json'));
+const is3D = i => isArmor(i) || PROPS.includes(i.cat) || !!i.faces || hasModel(i);
 const isWeapon = i => i.cat === 'Épées' && !i.files.some(f => f.includes('/patern/'));
-const hasPreview = i => isArmor(i) || isWeapon(i) || PROPS.includes(i.cat) || i.cat === GLINT;
+const hasPreview = i => is3D(i) || isWeapon(i) || i.cat === GLINT;
+const wide = i => (i.multi || i.big) && size.cols > 1;   // occupe 2 x 2 cases
 
 // L'enchantement se montre sur les pièces en paladium choisies
 function paladium() {
   const list = [...chosen.values()];
-  const armor = list.find(c => c.cat === 'Armures portées' && /^paladium(?!_green)/i.test(c.name));
+  const isPlate = c => c.set === 'paladium' && c.slot === 'chestplate';
+  const owned = (pack, test) => {
+    const found = pack && items.find(c => c.owners.includes(pack) && test(c));
+    return found ? view(found, pack) : undefined;
+  };
+  const piece = list.find(c => c.set === 'paladium');
+  const armor = list.find(c => c.m && /^paladium(?!_green)/i.test(c.name))
+    || owned(piece?.pack, c => c.m && c.set === 'paladium');
   const sword = list.find(c => /^paladium_?sword$/i.test(c.name));
-  const isPlate = c => /^paladium_?chestplate$/i.test(c.name);
   const pack = (armor || sword)?.pack;
-  let plate = pack && list.find(isPlate);
-  const owned = pack && !plate && items.find(c => c.owners.includes(pack) && isPlate(c));
-  if (owned) plate = view(owned, pack);
+  const plate = list.find(isPlate) || owned(pack, isPlate);
   return { armor, sword, plate, unlocked: !!(armor || sword) };
 }
 
@@ -262,7 +271,7 @@ function fill(list, rows) {
   const taken = new Set();
   let count = 0, used = 0;
   for (const item of list) {
-    const side = item.multi && size.cols > 1 ? 2 : 1;
+    const side = wide(item) ? 2 : 1;
     const cells = (r, c) => Array.from({ length: side * side }, (_, n) => (r + Math.floor(n / side)) * size.cols + c + n % side);
     let spot;
     for (let r = 0; !spot && r + side <= rows; r++) {
@@ -280,15 +289,15 @@ function fill(list, rows) {
 function paginate(groups) {
   const pages = [[]];
   let free = size.height;
-  for (const { pack, list } of groups) {
+  for (const { pack, list, all } of groups) {
     let start = 0;
     while (start < list.length) {
-      const need = list[start].multi && size.cols > 1 ? 2 : 1;
+      const need = wide(list[start]) ? 2 : 1;
       let rows = Math.floor((free - HEADER) / TILE);
       if (rows < need && pages.at(-1).length) { pages.push([]); free = size.height; continue; }
       rows = Math.max(need, rows);
       const { count, used } = fill(list.slice(start), rows);
-      pages.at(-1).push({ pack, all: list, part: list.slice(start, start + count) });
+      pages.at(-1).push({ pack, all, part: list.slice(start, start + count) });
       free -= HEADER + used * TILE;
       start += count;
     }
@@ -296,17 +305,17 @@ function paginate(groups) {
   return pages;
 }
 
-// Packs dont une armure portée a été choisie : proposés en premier
-const suggested = () => new Set([...chosen.values()].filter(c => c.cat === 'Armures portées').map(c => c.pack));
+// Packs dont une armure a été choisie : proposés en premier
+const suggested = () => new Set([...chosen.values()].filter(c => c.cat === 'Armures').map(c => c.pack));
 
 // Une section par pack, dessinée comme la barre du joueur en jeu
 function hud({ pack, all, part }) {
-  const pick = el('button', { className: 'pick', all, onclick: () => toggleGroup(all) });
+  const pick = el('button', { className: 'pick', all, onclick: () => toggleGroup(all, pack) });
   const head = el('div', { className: 'head' }, el('span', { className: 'name', title: strip(pack) }, formatted(pack)), pick);
   const board = el('div', { className: 'hud' });
   board.style.width = `${182 * hudScale}px`;
   board.style.height = `${76 * hudScale}px`;
-  const byName = new Map(part.map(i => [i.name, i]));
+  const byName = new Map(part.map(i => [i.name.toLowerCase(), i]));
   for (const [name, x, y, w, h] of HUD) {
     const item = byName.get(name);
     if (!item) continue;
@@ -329,75 +338,139 @@ function paginateHud(groups) {
                                   (size.height - HEADER - 8) / 76));
   const per = Math.max(1, Math.floor(size.height / (HEADER + 76 * hudScale + 8)));
   const pages = [[]];
-  for (const { pack, list } of groups) {
+  for (const { pack, list, all } of groups) {
     if (pages.at(-1).length === per) pages.push([]);
-    pages.at(-1).push({ pack, all: list, part: list });
+    pages.at(-1).push({ pack, all, part: list.map(i => view(i, pack)) });
   }
   return pages;
 }
 
-function card(item) {
-  const canvas = el('canvas', { item, className: item.cat === GLINT ? 'wide' : viewer && is3D(item) ? 'big' : '' });
+function tip(item) {
   const others = item.owners.filter(p => p !== item.pack);
-  const tip = el('span', { className: 'tip' }, item.name, el('small', {}, formatted(item.pack)),
+  return el('span', { className: 'tip' }, item.name, el('small', {}, formatted(item.pack)),
     ...(others.length ? [el('small', {}, `aussi dans : ${others.slice(0, 5).map(strip).join(', ')}` +
       (others.length > 5 ? ` et ${others.length - 5} autres` : ''))] : []));
-  const node = el('button', { className: item.multi && size.cols > 1 ? 'card multi' : 'card' }, canvas, tip);
+}
+
+// On regarde seulement : l'ajout se fait avec le bouton
+function look(item) {
+  viewed = item;
+  if (narrow.matches) setSide(true);
+  updateSelection();
+  if (item.cat !== GLINT) return viewer.show(item).catch(console.warn);
+  const { armor } = paladium();
+  if (armor) viewer.show(armor, item).catch(console.warn);
+  else $('viewing').textContent = 'Choisis une armure portée en paladium pour voir l\'effet en 3D.';
+}
+
+// Bouton d'un choix, avec son image ; `open` dit ce que fait le clic
+function choice(item, className, open) {
+  const canvas = el('canvas', { item, className: item.cat === GLINT ? 'wide' : viewer && is3D(item) ? 'big' : '' });
+  const node = el('button', { className }, canvas, tip(item));
   node.setAttribute('aria-label', `${item.name}, ${strip(item.pack)}`);
   node.item = item;
-  node.onclick = () => {
-    if (!viewer || !hasPreview(item)) return toggle(item);
-    // on regarde seulement : l'ajout se fait avec le bouton
-    viewed = item;
-    if (narrow.matches) setSide(true);
-    updateSelection();
-    if (item.cat !== GLINT) return viewer.show(item).catch(console.warn);
-    const { armor } = paladium();
-    if (armor) viewer.show(armor, item).catch(console.warn);
-    else $('viewing').textContent = 'Choisis une armure portée en paladium pour voir l\'effet en 3D.';
-  };
+  node.onclick = () => open(item);
   watcher.observe(canvas);
   return node;
 }
+const card = item => choice(item, wide(item) ? 'card multi' : 'card',
+  i => viewer && hasPreview(i) ? look(i) : toggle(i));
+
+// Une case par ensemble d'armure : le modèle, ses quatre pièces et, s'il y en a, ses niveaux
+function armorTile(tile) {
+  const key = tile.pack + '\n' + tile.set;
+  const level = tile.levels.includes(levels.get(key)) ? levels.get(key) : tile.levels[0];
+  const model = tile.models[level] && view(tile.models[level], tile.pack);
+  const main = model ? choice(model, 'card', i => viewer ? look(i) : toggle(i))
+    : el('button', { className: 'card nomodel', disabled: true }, el('span', {}, tile.set.replaceAll('_', ' ')));
+  const parts = SLOTS.map(slot => {
+    const piece = tile.parts[level]?.[slot];
+    return piece ? choice(view(piece, tile.pack), 'card part', toggle) : el('span', { className: 'part empty' });
+  });
+  const side = el('div', { className: 'side' });
+  const node = el('div', { className: wide(tile) ? 'tile multi' : 'tile' }, main, side);
+  if (tile.levels.length > 1) {
+    side.append(el('div', { className: 'levels' }, ...tile.levels.map(n => {
+      const button = el('button', { className: 'level', title: `Niveau ${n}` },
+        tile.set === 'endium' ? el('img', { src: `icons/endium_${n}.png`, alt: '' }) : String(n));
+      button.setAttribute('aria-label', `Niveau ${n}`);
+      button.setAttribute('aria-current', n === level);
+      button.onclick = () => {
+        const watching = Object.values(tile.models).some(m => viewed?.base === m && viewed.pack === tile.pack);
+        levels.set(key, n);
+        node.replaceWith(armorTile(tile));
+        if (watching && tile.models[n]) look(view(tile.models[n], tile.pack));
+        else updateSelection();
+      };
+      return button;
+    })));
+  }
+  side.append(el('div', { className: 'parts' }, ...parts));
+  return node;
+}
+
+// Regroupe les armures d'un pack par ensemble : les modèles 3D d'abord
+function armorTiles(pack, list) {
+  const sets = new Map();
+  for (const i of list) {
+    if (!sets.has(i.set)) sets.set(i.set, { pack, set: i.set, models: {}, parts: {}, levels: new Set() });
+    const tile = sets.get(i.set), level = i.level || 0;
+    tile.levels.add(level);
+    if (i.slot) (tile.parts[level] ||= {})[i.slot] = i;
+    else tile.models[level] = i;
+  }
+  const tiles = [...sets.values()];
+  for (const tile of tiles) {
+    tile.levels = [...tile.levels].sort();
+    const models = Object.values(tile.models);
+    tile.big = tile.levels.length > 1 || models.some(m => m.m === '3d');
+    tile.order = [models.some(m => m.m === '3d') ? 0 : tile.big ? 1 : models.length ? 2 : 3,
+                  (SETS.indexOf(tile.set) + 1) || SETS.length + 1];
+  }
+  return tiles.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.set.localeCompare(b.set));
+}
 
 function section({ pack, all, part }, star) {
-  const pick = el('button', { className: 'pick', all, onclick: () => toggleGroup(all) });
+  const pick = el('button', { className: 'pick', all, onclick: () => toggleGroup(all, pack) });
   const head = el('div', { className: 'head' }, el('span', { className: 'name', title: strip(pack) }, formatted(pack)), pick);
   if (star) head.append(el('span', { className: 'star' }, '★ Suggéré : même pack que ton armure'));
-  const slots = el('div', { className: 'slots' }, ...part.map(card));
+  const slots = el('div', { className: 'slots' },
+    ...part.map(entry => entry.set && entry.parts ? armorTile(entry) : card(view(entry, pack))));
   slots.style.gridTemplateColumns = `repeat(${size.cols}, minmax(0, 1fr))`;
   return el('section', {}, head, slots);
 }
 
 async function render() {
   const turn = ++drawing;
-  const wanted = catsOf(cat).concat(cat === GLINT ? ['Plastrons'] : []);
+  const wanted = catsOf(cat).concat(cat === GLINT ? ['Armures'] : []);
   if (wanted.some(c => !loaded.has(c))) $('status').textContent = 'Chargement…';
   try { await ensure(wanted); } catch { return void ($('status').textContent = 'Chargement impossible, réessaie.'); }
   if (turn !== drawing) return;   // on a changé d'onglet entre-temps
 
+  fit();   // les cases d'armure sont plus larges
   const q = $('q').value.trim().toLowerCase();
   const filter = $('pack').value;
   const { unlocked } = paladium();
-  const first = ['Items armure', 'Outils', 'PvP'].includes(cat) ? suggested() : new Set();
-  const found = [];
+  const first = ['Outils', 'PvP'].includes(cat) ? suggested() : new Set();
+  const byPack = new Map();   // chaque pack montre tout ce qu'il contient, même ce qu'un autre a aussi
+  let total = 0;
   for (const i of items) {
     if (removed(i) || (i.cat === GLINT && !unlocked)) continue;
-    if ((cat && i.group !== cat) || (filter && !i.owners.includes(filter))) continue;
-    if (q && !(i.name + ' ' + i.cat + ' ' + i.group).toLowerCase().includes(q)) continue;
-    // une texture partagée n'apparaît qu'une fois, sous le pack filtré ou suggéré
-    found.push(view(i, filter || i.owners.find(p => first.has(p)) || i.owners[0]));
+    if (cat && i.group !== cat) continue;
+    if (q && !`${i.name} ${i.set || ''} ${i.cat} ${i.group}`.toLowerCase().includes(q)) continue;
+    for (const pack of i.owners) {
+      if (filter && pack !== filter) continue;
+      if (!byPack.has(pack)) byPack.set(pack, []);
+      byPack.get(pack).push(i);
+      total++;
+    }
   }
-  $('status').textContent = found.length ? `${found.length} résultat(s)` : 'Aucun résultat.';
+  $('status').textContent = total ? `${total} résultat(s)` : 'Aucun résultat.';
 
-  if (cat === 'Outils' || cat === 'PvP') found.sort((a, b) => rank(a) - rank(b));
-  const byPack = new Map();
-  for (const i of found) {
-    if (!byPack.has(i.pack)) byPack.set(i.pack, []);
-    byPack.get(i.pack).push(i);
-  }
-  const groups = [...byPack].map(([pack, list]) => ({ pack, list }))
-    .sort((a, b) => index.packs.indexOf(a.pack) - index.packs.indexOf(b.pack));
+  const groups = [...byPack].map(([pack, all]) => {
+    if (cat === 'Outils' || cat === 'PvP') all.sort((a, b) => rank(a) - rank(b));
+    return { pack, all, list: cat === 'Armures' ? armorTiles(pack, all) : all };
+  }).sort((a, b) => index.packs.indexOf(a.pack) - index.packs.indexOf(b.pack));
   groups.sort((a, b) => first.has(b.pack) - first.has(a.pack));
   const isHud = cat === 'Interface';
   const pages = isHud ? paginateHud(groups) : paginate(groups);
@@ -413,11 +486,11 @@ async function render() {
 let glintRefs = '';
 function updateLock() {
   const { armor, sword, plate, unlocked } = paladium();
-  if (unlocked && !loaded.has('Plastrons')) ensure(['Plastrons']).then(updateLock);
+  if ([...chosen.values()].some(c => c.cat === 'Armures' || c.cat === 'Épées') && !loaded.has('Armures')) ensure(['Armures']).then(updateLock);
   const tab = [...$('tabs').children].find(t => t.title.startsWith(GLINT));
   if (tab) {
     tab.classList.toggle('locked', !unlocked);
-    tab.title = unlocked ? GLINT : `${GLINT} : choisis d'abord une armure portée ou une épée en paladium`;
+    tab.title = unlocked ? GLINT : `${GLINT} : choisis d'abord une armure ou une épée en paladium`;
   }
   const refs = [armor, sword, plate].map(i => i && i.pack + i.key).join();
   if (refs === glintRefs) return;
@@ -428,14 +501,14 @@ function updateLock() {
 }
 
 const picked = item => {
-  const c = chosen.get(item.key);
+  const c = item && chosen.get(item.key);
   return !!c && (c.id === item.id || (!!item.tint && c.fid === item.fid));
 };
 
 function updateSelection() {
   for (const node of $('grid').querySelectorAll('.card')) {
     node.setAttribute('aria-pressed', picked(node.item));
-    node.classList.toggle('viewed', node.item === viewed);
+    node.classList.toggle('viewed', !!viewed && node.item === viewed);
   }
   const covered = chosenFiles();
   for (const pick of $('grid').querySelectorAll('.pick')) {
@@ -447,27 +520,29 @@ function updateSelection() {
   if (viewed) $('add').textContent = picked(viewed) ? 'Retirer du pack' : 'Ajouter au pack';
 }
 
-const stamp = (item, path) => path + '|' + item.h[path];   // même chemin et même contenu
+// même chemin (à la casse près) et même contenu
+const stamp = (item, path) => path.toLowerCase() + '|' + item.h[path];
 const chosenFiles = () => new Set([...chosen.values()].flatMap(c => c.files.map(f => stamp(c, f))));
 const isFull = (list, covered) => list.every(i => i.files.some(f => covered.has(stamp(i, f))));
 
 // Ajoute des objets en retirant ceux qui écriraient les mêmes fichiers
 function choose(list) {
   const taken = new Set(), added = [];
+  const paths = item => item.files.map(f => f.toLowerCase());
   for (const item of list) {
-    if (item.files.some(f => taken.has(f))) continue;
-    item.files.forEach(f => taken.add(f));
+    if (paths(item).some(f => taken.has(f))) continue;
+    paths(item).forEach(f => taken.add(f));
     added.push(item);
   }
-  for (const [k, c] of chosen) if (c.files.some(f => taken.has(f))) chosen.delete(k);
+  for (const [k, c] of chosen) if (paths(c).some(f => taken.has(f))) chosen.delete(k);
   for (const item of added) chosen.set(item.key, item);
 }
 
-function toggleGroup(list) {
+function toggleGroup(list, pack) {
   if (isFull(list, chosenFiles())) {
     const files = new Set(list.flatMap(i => i.files.map(f => stamp(i, f))));
     for (const [k, c] of chosen) if (c.files.some(f => files.has(stamp(c, f)))) chosen.delete(k);
-  } else choose(list);
+  } else choose(list.map(i => view(i, pack)));
   updateSelection(); renderChosen();
 }
 
@@ -493,21 +568,22 @@ async function download() {
   const button = $('dl');
   button.disabled = true; button.textContent = 'Préparation…';
   try {
-    const files = new Map();   // chemin dans le pack -> empreinte du contenu
+    const files = new Map();   // chemin en minuscules -> [chemin dans le pack, empreinte du contenu]
+    const put = (path, hash) => files.set(path.toLowerCase(), [path, hash]);
     const base = index.packs.indexOf($('base').value);
     if (base >= 0) {
       const manifest = await get(`data/p/${base}.json`, 'json');
       const all = $('novanilla').checked ? manifest.files : { ...manifest.files, ...manifest.vanilla };
-      for (const [path, hash] of Object.entries(all)) files.set(path, hash);
+      for (const [path, hash] of Object.entries(all)) put(path, hash);
     }
     for (const c of chosen.values()) {
       // une texture choisie ne doit pas garder l'animation du pack de base
-      c.files.forEach(f => files.delete(f + '.mcmeta'));
-      c.files.forEach(f => files.set(f, c.h[f]));
+      c.files.forEach(f => files.delete(f.toLowerCase() + '.mcmeta'));
+      [...c.files, ...(c.also || [])].forEach(f => put(f, c.h[f]));
     }
     const zip = new JSZip();
     zip.file('pack.mcmeta', JSON.stringify({ pack: { pack_format: 1, description: 'Mon pack personnalisé' } }, null, 2));
-    const list = [...files];
+    const list = [...files.values()];
     for (let n = 0; n < list.length; n += 20) {
       await Promise.all(list.slice(n, n + 20).map(async ([path, hash]) => zip.file(path, await get(hashUrl(hash)))));
       button.textContent = `Préparation… ${Math.min(n + 20, list.length)}/${list.length}`;
@@ -532,20 +608,19 @@ function renderTabs() {
   const names = [...MAIN, ...[...present].filter(n => !MAIN.includes(n)).sort((a, b) => a.localeCompare(b, 'fr'))]
     .filter(n => present.has(n));
   // icône de chaque onglet : une texture 2D tirée des packs
-  const prefer = { '': /paladiumCore|_backpack/, 'Armures 3D': /ancient_chestplate|endium_chestplate/,
-                   'Armures portées': /titane_chestplate|_chestplate/,
-                   'Items armure': /paladium_chestplate|_helmet/, 'Outils': /paladium_pickaxe|_pickaxe/, 'PvP': /paladium_sword|_sword/,
-                   'Sticks': /StickOfGod|Stick$/ };
+  const prefer = { '': /paladiumCore|_backpack/, 'Outils': /paladium_pickaxe|_pickaxe/, 'PvP': /paladium_sword|_sword/,
+                   'Sticks': /StickOfGod|Stick$/, 'Pillage': /^dynamite$/, 'Slime Pad': /slime_green/ };
   const flat = index.icons.map(i => view(i, i.owners[0]));
   $('tabs').replaceChildren(...['', ...names].map(name => {
     const icon = (prefer[name] && flat.find(i => prefer[name].test(i.name))) || flat.find(i => i.group === name);
     const tab = el('button', { title: name || 'Tout' },
-      ...(icon ? [el('img', { crossOrigin: 'anonymous', src: url(icon.pack, icon.preview), alt: '' })] : []),
+      ...(name === 'Armures' ? [el('img', { className: 'smooth', src: 'icons/armures.png', alt: '' })]
+        : icon ? [el('img', { crossOrigin: 'anonymous', src: url(icon.pack, icon.preview), alt: '' })] : []),
       ...(MAIN.includes(name) ? [el('span', {}, name)] : icon ? [] : [(name || 'Tout').slice(0, 2)]));
     tab.setAttribute('aria-label', name || 'Tout');
     tab.setAttribute('aria-pressed', name === cat);
     tab.onclick = () => {
-      if (tab.classList.contains('locked')) return void ($('status').textContent = 'Choisis d\'abord une armure portée ou une épée en paladium.');
+      if (tab.classList.contains('locked')) return void ($('status').textContent = 'Choisis d\'abord une armure ou une épée en paladium.');
       cat = name; page = 0;
       $('title').textContent = name || 'Tout';
       for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === tab);
