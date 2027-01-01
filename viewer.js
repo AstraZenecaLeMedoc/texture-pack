@@ -283,6 +283,9 @@ async function frameTexture(item, path, url) {
   return { tex, animate };
 }
 
+const textures = async (item, paths, url) =>
+  new Map(await Promise.all([...new Set(paths)].map(async p => [p, await frameTexture(item, p, url)])));
+
 // Ombrage des faces comme en jeu : +x, -x, +y, -y, +z, -z
 const SHADE = [0.65, 0.65, 1, 0.5, 0.82, 0.82];
 const lit = (map, face) => new THREE.MeshBasicMaterial({
@@ -344,8 +347,7 @@ async function mineral(item, url) {
     }
     return { object, parts, model: null, animations: {}, updates };
   }
-  if (item.faces) await cube('block', item.faces, 11);
-  if (item.ore) await cube('ore', { side: item.ore }, -11);
+  await Promise.all([item.faces && cube('block', item.faces, 11), item.ore && cube('ore', { side: item.ore }, -11)]);
   if (item.gem) {
     const { tex, animate } = await frameTexture(item, item.gem, url);
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(11, 11), material(tex));
@@ -359,8 +361,7 @@ async function mineral(item, url) {
 }
 
 async function blockModel(item, url) {
-  const loaded = new Map();
-  for (const path of new Set(Object.values(item.faces))) loaded.set(path, await frameTexture(item, path, url));
+  const loaded = await textures(item, Object.values(item.faces), url);
   const map = role => loaded.get(item.faces[role] || item.faces.side).tex;
   const object = new THREE.Group();
   if (item.cat === 'Spike') {
@@ -390,15 +391,12 @@ async function blockModel(item, url) {
 // Multibloc 3 x 3 x 3, centré ; `explode` écarte les étages
 async function multiblock(item, url) {
   const { blocks, layers } = item.multi;
-  const loaded = new Map(), kinds = {};
+  const loaded = await textures(item, Object.values(blocks).flatMap(Object.values), url), kinds = {};
   // texture absente du pack : gris, ou la couleur du liquide (le jeu garderait la texture par défaut)
   const plain = code => new THREE.MeshBasicMaterial({
     color: code !== 'L' ? 0x777777 : item.name === 'Grinder' ? 0xd9661c : 0x35c4dd,
   });
   for (const [code, faces] of Object.entries(blocks)) {
-    for (const path of Object.values(faces)) {
-      if (!loaded.has(path)) loaded.set(path, await frameTexture(item, path, url));
-    }
     if (faces.side) {
       kinds[code] = ['side', 'side', 'top', 'bottom', 'front', 'side'].map(r => loaded.get(faces[r] || faces.side).tex);
     }
@@ -461,15 +459,19 @@ async function build(item, url) {
   let model = null, animations = {};
 
   if (file('/model.json')) {
-    const skin = await texture(file('/texture.png'), file('/texture.png.mcmeta'));
-    model = bedrockModel(await json(file('/model.json')), skin.tex);
-    if (file('/animation.json')) animations = (await json(file('/animation.json'))).animations || {};
+    const [skin, geometry, moves] = await Promise.all([
+      texture(file('/texture.png'), file('/texture.png.mcmeta')), json(file('/model.json')),
+      file('/animation.json') ? json(file('/animation.json')) : {}]);
+    model = bedrockModel(geometry, skin.tex);
+    animations = moves.animations || {};
     updates.push(skin.animate);
     object.add(model.root);
   } else if (item.pieces) {
-    for (const [path, kind] of Object.entries(item.pieces)) {
+    const skins = await Promise.all(Object.entries(item.pieces).map(async ([path, kind]) => {
       const meta = item.files.includes(path + '.mcmeta') && url(item.pack, path + '.mcmeta');
-      const skin = await texture(url(item.pack, path), meta);
+      return [await texture(url(item.pack, path), meta), kind];
+    }));
+    for (const [skin, kind] of skins) {
       object.add(layer(skin.tex, PIECES[kind]));
       updates.push(skin.animate);
     }
@@ -529,7 +531,7 @@ export function createViewer(url, isArmor) {
   }).observe(box);
 
   const thumb = stage(240, 300);
-  let armor = null, weapon = null, start = performance.now(), queue = Promise.resolve(), request = 0;
+  let armor = null, weapon = null, start = performance.now(), request = 0;
 
   const option = name => new Option(name, name);
   const restart = () => { start = performance.now(); };
@@ -720,18 +722,32 @@ export function createViewer(url, isArmor) {
   }
   requestAnimationFrame(tick);
 
+  // au plus 8 modèles chargés en même temps
+  const waiting = [];
+  let loading = 0;
+  function next() {
+    while (loading < 8 && waiting.length) {
+      const { canvas, item, done, fail } = waiting.shift();
+      if (!canvas.isConnected) { done(); continue; }   // page quittée : inutile de charger
+      loading++;
+      thumbnailNow(canvas, item).then(done, fail).finally(() => { loading--; next(); });
+    }
+  }
+
+  async function thumbnailNow(canvas, item) {
+    if (!built3D.has(item)) built3D.set(item, build(item, url).catch(e => { built3D.delete(item); throw e; }));
+    const built = await built3D.get(item);
+    if (!canvas.isConnected) return;
+    for (const old of live.keys()) if (!old.isConnected) { live.delete(old); onScreen.unobserve(old); }
+    canvas.width = 240; canvas.height = 300;
+    const card = { canvas, item, built, visible: true };
+    paint(card, 0);
+    live.set(canvas, card);
+    onScreen.observe(canvas);
+  }
+
   function thumbnail(canvas, item) {
-    const job = queue.then(async () => {
-      if (!built3D.has(item)) built3D.set(item, await build(item, url));
-      for (const old of live.keys()) if (!old.isConnected) { live.delete(old); onScreen.unobserve(old); }
-      canvas.width = 240; canvas.height = 300;
-      const card = { canvas, item, built: built3D.get(item), visible: true };
-      paint(card, 0);
-      live.set(canvas, card);
-      onScreen.observe(canvas);
-    });
-    queue = job.catch(() => {});
-    return job;
+    return new Promise((done, fail) => { waiting.push({ canvas, item, done, fail }); next(); });
   }
 
   function setAnimated(on) {
