@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # seuls les fichiers du site sont publiés : les textures sont sur R2
-      - run: mkdir _site && cp index.html style.css app.js viewer.js format.js config.js catalogue.json _site/
+      - run: mkdir _site && cp index.html style.css app.js viewer.js format.js config.js _site/ && cp -r data _site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

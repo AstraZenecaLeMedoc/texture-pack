@@ -2,10 +2,44 @@ import { formatted, strip } from './format.js';
 import { PACKS_URL } from './config.js';
 
 const $ = id => document.getElementById(id);
-const BASE = PACKS_URL.replace(/\/+$/, '') || 'packs';
-const url = (pack, path) => [BASE, ...[pack, ...path.split('/')].map(encodeURIComponent)].join('/');
+const BASE = PACKS_URL ? PACKS_URL.replace(/\/+$/, '') + '/f' : 'store';
+const hashUrl = hash => `${BASE}/${hash.slice(0, 2)}/${hash}`;   // chaque contenu n'est stocké qu'une fois
+const hashes = new Map();   // pack + chemin -> empreinte, pour les objets affichés
+const url = (pack, path) => hashUrl(hashes.get(pack + '\n' + path) || '00missing');
 const chosen = new Map();   // clé de l'objet -> choix (un seul pack par objet)
-let items = [], page = 0, cat = '', viewer = null, viewed = null;
+let items = [], page = 0, cat = 'Armures portées', viewer = null, viewed = null;
+let index = null, drawing = 0;
+const loaded = new Map();   // catégorie -> objets
+
+// Un même objet, vu comme appartenant à l'un de ses packs
+function view(item, pack) {
+  if (!item.views.has(pack)) {
+    for (const [path, hash] of Object.entries(item.h)) hashes.set(pack + '\n' + path, hash);
+    item.views.set(pack, { ...item, pack, base: item });
+  }
+  return item.views.get(pack);
+}
+
+function prepare(item) {
+  item.group = MERGE[item.cat] || item.cat;
+  item.owners = item.p.map(n => index.packs[n]);
+  item.fid = Object.values(item.h).join();
+  item.views = new Map();
+  return item;
+}
+
+// Ne charge que les catégories demandées
+async function ensure(cats) {
+  await Promise.all(cats.filter(c => index.cats[c]).map(c => {
+    if (!loaded.has(c)) loaded.set(c, fetch('data/' + index.cats[c].file, { cache: 'no-cache' }).then(r => r.json()).then(list => {
+      const ready = list.map(prepare);
+      items = items.concat(ready).sort((a, b) => a.id - b.id);
+      return ready;
+    }).catch(e => { loaded.delete(c); throw e; }));
+    return loaded.get(c);
+  }));
+}
+const catsOf = group => Object.keys(index.cats).filter(c => !group || (MERGE[c] || c) === group);
 let size = { cols: 4, rows: 2, height: 260 };
 const TILE = 130, HEADER = 40;
 
@@ -75,9 +109,11 @@ function paladium() {
   const list = [...chosen.values()];
   const armor = list.find(c => c.cat === 'Armures portées' && /^paladium(?!_green)/i.test(c.name));
   const sword = list.find(c => /^paladium_?sword$/i.test(c.name));
-  const isPlate = c => !c.hidden && /^paladium_?chestplate$/i.test(c.name);
+  const isPlate = c => /^paladium_?chestplate$/i.test(c.name);
   const pack = (armor || sword)?.pack;
-  const plate = pack && (list.find(isPlate) || items.find(c => c.pack === pack && isPlate(c)));
+  let plate = pack && list.find(isPlate);
+  const owned = pack && !plate && items.find(c => c.owners.includes(pack) && isPlate(c));
+  if (owned) plate = view(owned, pack);
   return { armor, sword, plate, unlocked: !!(armor || sword) };
 }
 
@@ -131,14 +167,14 @@ async function drawGlint(canvas, item) {
 }
 
 
-async function get(pack, path, type = 'blob') {
+async function get(src, type = 'blob') {
   let r;
   for (let wait = 500; ; wait *= 2) {   // R2 répond 429 quand on demande trop vite
-    r = await fetch(url(pack, path));
+    r = await fetch(src);
     if (r.status !== 429 || wait > 8000) break;
     await new Promise(done => setTimeout(done, wait));
   }
-  if (!r.ok) throw new Error(`Fichier introuvable : ${pack}/${path}`);
+  if (!r.ok) throw new Error(`Fichier introuvable : ${src}`);
   return r[type]();
 }
 
@@ -185,7 +221,7 @@ async function draw(canvas, item) {
   await img.decode();
   let w = img.width, h = img.height, frames = [0], time = 1;
   if (item.anim) {
-    const a = (await get(item.pack, item.anim, 'json').catch(() => ({}))).animation;
+    const a = (await get(url(item.pack, item.anim), 'json').catch(() => ({}))).animation;
     if (a) {
       w = a.width || img.width; h = a.height || w;
       const n = Math.max(1, Math.floor(img.height / h));
@@ -302,7 +338,10 @@ function paginateHud(groups) {
 
 function card(item) {
   const canvas = el('canvas', { item, className: item.cat === GLINT ? 'wide' : viewer && is3D(item) ? 'big' : '' });
-  const tip = el('span', { className: 'tip' }, item.name, el('small', {}, formatted(item.pack)));
+  const others = item.owners.filter(p => p !== item.pack);
+  const tip = el('span', { className: 'tip' }, item.name, el('small', {}, formatted(item.pack)),
+    ...(others.length ? [el('small', {}, `aussi dans : ${others.slice(0, 5).map(strip).join(', ')}` +
+      (others.length > 5 ? ` et ${others.length - 5} autres` : ''))] : []));
   const node = el('button', { className: item.multi && size.cols > 1 ? 'card multi' : 'card' }, canvas, tip);
   node.setAttribute('aria-label', `${item.name}, ${strip(item.pack)}`);
   node.item = item;
@@ -330,17 +369,25 @@ function section({ pack, all, part }, star) {
   return el('section', {}, head, slots);
 }
 
-function render() {
+async function render() {
+  const turn = ++drawing;
+  const wanted = catsOf(cat).concat(cat === GLINT ? ['Plastrons'] : []);
+  if (wanted.some(c => !loaded.has(c))) $('status').textContent = 'Chargement…';
+  try { await ensure(wanted); } catch { return void ($('status').textContent = 'Chargement impossible, réessaie.'); }
+  if (turn !== drawing) return;   // on a changé d'onglet entre-temps
+
   const q = $('q').value.trim().toLowerCase();
+  const filter = $('pack').value;
   const { unlocked } = paladium();
-  const shown = new Set();   // doublons retirés à l'intérieur de chaque pack
-  const found = items.filter(i => {
-    if (i.hidden || removed(i) || (i.cat === GLINT && !unlocked)) return false;
-    if ((cat && i.group !== cat) || ($('pack').value && i.pack !== $('pack').value)) return false;
-    if (q && !(i.name + ' ' + i.cat + ' ' + i.group).toLowerCase().includes(q)) return false;
-    const key = i.pack + i.sig;
-    return !shown.has(key) && !!shown.add(key);
-  });
+  const first = ['Items armure', 'Outils', 'PvP'].includes(cat) ? suggested() : new Set();
+  const found = [];
+  for (const i of items) {
+    if (removed(i) || (i.cat === GLINT && !unlocked)) continue;
+    if ((cat && i.group !== cat) || (filter && !i.owners.includes(filter))) continue;
+    if (q && !(i.name + ' ' + i.cat + ' ' + i.group).toLowerCase().includes(q)) continue;
+    // une texture partagée n'apparaît qu'une fois, sous le pack filtré ou suggéré
+    found.push(view(i, filter || i.owners.find(p => first.has(p)) || i.owners[0]));
+  }
   $('status').textContent = found.length ? `${found.length} résultat(s)` : 'Aucun résultat.';
 
   if (cat === 'Outils' || cat === 'PvP') found.sort((a, b) => rank(a) - rank(b));
@@ -349,14 +396,9 @@ function render() {
     if (!byPack.has(i.pack)) byPack.set(i.pack, []);
     byPack.get(i.pack).push(i);
   }
-  const order = [...new Set(items.map(i => i.pack))];
   const groups = [...byPack].map(([pack, list]) => ({ pack, list }))
-    .sort((a, b) => order.indexOf(a.pack) - order.indexOf(b.pack));
-  let first = new Set();
-  if (cat === 'Items armure' || cat === 'Outils' || cat === 'PvP') {
-    first = suggested();
-    groups.sort((a, b) => first.has(b.pack) - first.has(a.pack));
-  }
+    .sort((a, b) => index.packs.indexOf(a.pack) - index.packs.indexOf(b.pack));
+  groups.sort((a, b) => first.has(b.pack) - first.has(a.pack));
   const isHud = cat === 'Interface';
   const pages = isHud ? paginateHud(groups) : paginate(groups);
   page = Math.max(0, Math.min(page, pages.length - 1));
@@ -371,6 +413,7 @@ function render() {
 let glintRefs = '';
 function updateLock() {
   const { armor, sword, plate, unlocked } = paladium();
+  if (unlocked && !loaded.has('Plastrons')) ensure(['Plastrons']).then(updateLock);
   const tab = [...$('tabs').children].find(t => t.title.startsWith(GLINT));
   if (tab) {
     tab.classList.toggle('locked', !unlocked);
@@ -386,7 +429,7 @@ function updateLock() {
 
 const picked = item => {
   const c = chosen.get(item.key);
-  return c === item || (!!item.tint && c?.pack === item.pack);
+  return !!c && (c.id === item.id || (!!item.tint && c.fid === item.fid));
 };
 
 function updateSelection() {
@@ -404,8 +447,9 @@ function updateSelection() {
   if (viewed) $('add').textContent = picked(viewed) ? 'Retirer du pack' : 'Ajouter au pack';
 }
 
-const chosenFiles = () => new Set([...chosen.values()].flatMap(c => c.files.map(f => c.pack + '|' + f)));
-const isFull = (list, covered) => list.every(i => i.files.some(f => covered.has(i.pack + '|' + f)));
+const stamp = (item, path) => path + '|' + item.h[path];   // même chemin et même contenu
+const chosenFiles = () => new Set([...chosen.values()].flatMap(c => c.files.map(f => stamp(c, f))));
+const isFull = (list, covered) => list.every(i => i.files.some(f => covered.has(stamp(i, f))));
 
 // Ajoute des objets en retirant ceux qui écriraient les mêmes fichiers
 function choose(list) {
@@ -421,8 +465,8 @@ function choose(list) {
 
 function toggleGroup(list) {
   if (isFull(list, chosenFiles())) {
-    const files = new Set(list.flatMap(i => i.files.map(f => i.pack + '|' + f)));
-    for (const [k, c] of chosen) if (c.files.some(f => files.has(c.pack + '|' + f))) chosen.delete(k);
+    const files = new Set(list.flatMap(i => i.files.map(f => stamp(i, f))));
+    for (const [k, c] of chosen) if (c.files.some(f => files.has(stamp(c, f)))) chosen.delete(k);
   } else choose(list);
   updateSelection(); renderChosen();
 }
@@ -449,19 +493,23 @@ async function download() {
   const button = $('dl');
   button.disabled = true; button.textContent = 'Préparation…';
   try {
-    const files = new Map();   // chemin dans le pack -> pack d'origine
-    const base = $('base').value;
-    for (const i of items) if (i.pack === base && !removed(i)) i.files.forEach(f => files.set(f, base));
+    const files = new Map();   // chemin dans le pack -> empreinte du contenu
+    const base = index.packs.indexOf($('base').value);
+    if (base >= 0) {
+      const manifest = await get(`data/p/${base}.json`, 'json');
+      const all = $('novanilla').checked ? manifest.files : { ...manifest.files, ...manifest.vanilla };
+      for (const [path, hash] of Object.entries(all)) files.set(path, hash);
+    }
     for (const c of chosen.values()) {
       // une texture choisie ne doit pas garder l'animation du pack de base
       c.files.forEach(f => files.delete(f + '.mcmeta'));
-      c.files.forEach(f => files.set(f, c.pack));
+      c.files.forEach(f => files.set(f, c.h[f]));
     }
     const zip = new JSZip();
     zip.file('pack.mcmeta', JSON.stringify({ pack: { pack_format: 1, description: 'Mon pack personnalisé' } }, null, 2));
     const list = [...files];
     for (let n = 0; n < list.length; n += 20) {
-      await Promise.all(list.slice(n, n + 20).map(async ([path, pack]) => zip.file(path, await get(pack, path))));
+      await Promise.all(list.slice(n, n + 20).map(async ([path, hash]) => zip.file(path, await get(hashUrl(hash)))));
       button.textContent = `Préparation… ${Math.min(n + 20, list.length)}/${list.length}`;
     }
     const a = el('a', { href: URL.createObjectURL(await zip.generateAsync({ type: 'blob' })), download: 'MonPack.zip' });
@@ -480,7 +528,7 @@ function options(select, label, values) {
 
 // Onglets de catégories, avec une texture des packs comme icône
 function renderTabs() {
-  const present = new Set(items.filter(i => !i.hidden && !removed(i)).map(i => i.group));
+  const present = new Set(Object.entries(index.cats).filter(([, c]) => !removed(c)).map(([name]) => MERGE[name] || name));
   const names = [...MAIN, ...[...present].filter(n => !MAIN.includes(n)).sort((a, b) => a.localeCompare(b, 'fr'))]
     .filter(n => present.has(n));
   // icône de chaque onglet : une texture 2D tirée des packs
@@ -488,7 +536,7 @@ function renderTabs() {
                    'Armures portées': /titane_chestplate|_chestplate/,
                    'Items armure': /paladium_chestplate|_helmet/, 'Outils': /paladium_pickaxe|_pickaxe/, 'PvP': /paladium_sword|_sword/,
                    'Sticks': /StickOfGod|Stick$/ };
-  const flat = items.filter(i => !i.hidden && !is3D(i) && !i.anim);
+  const flat = index.icons.map(i => view(i, i.owners[0]));
   $('tabs').replaceChildren(...['', ...names].map(name => {
     const icon = (prefer[name] && flat.find(i => prefer[name].test(i.name))) || flat.find(i => i.group === name);
     const tab = el('button', { title: name || 'Tout' },
@@ -508,18 +556,19 @@ function renderTabs() {
 }
 
 Promise.all([
-  fetch('catalogue.json').then(r => r.json()),
+  fetch('data/index.json', { cache: 'no-cache' }).then(r => r.json()),
   import('./viewer.js').then(m => m.createViewer(url, isArmor))
     .catch(e => { console.warn(e); $('viewing').textContent = 'Aperçu 3D indisponible.'; return null; })
 ]).then(([data, v]) => {
   viewer = v;
-  items = data;
-  for (const i of items) i.group = MERGE[i.cat] || i.cat;
-  const packs = [...new Set(items.map(i => i.pack))];
+  index = data;
+  index.icons.forEach(prepare);
+  if (!index.cats[cat]) cat = '';
+  $('title').textContent = cat || 'Tout';
   renderTabs();
   updateLock();
-  options($('pack'), 'Tous les packs', packs);
-  options($('base'), 'Aucun', packs);
+  options($('pack'), 'Tous les packs', index.packs);
+  options($('base'), 'Aucun', index.packs);
   for (const id of ['q', 'pack']) $(id).oninput = () => { page = 0; render(); };
   $('base').onchange = renderChosen;
   $('novanilla').onchange = () => { page = 0; render(); };

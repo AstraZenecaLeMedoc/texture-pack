@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Parcourt packs/ et écrit catalogue.json (lancé automatiquement par GitHub)."""
-import hashlib, json, re, sys, zlib
+"""Parcourt packs/ et écrit :
+  store/  les textures à envoyer sur R2, chaque contenu une seule fois, nommé d'après son empreinte
+  data/   le catalogue du site (un fichier par catégorie) et la liste des fichiers de chaque pack
+À lancer sur son PC ; les dossiers de packs/ ne sont jamais modifiés."""
+import hashlib, json, re, shutil, sys, zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import filtre
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKS = ROOT / "packs"
@@ -205,13 +211,19 @@ def category(name, path):
     if "/blocks/" in path: return "Blocs"
     return "Objets" if "/items/" in path else "Autres"
 
-items = []
+allowed = filtre.reference()
+if not allowed:
+    sys.exit("Dossier de référence introuvable (TexturesPaladium…/assets à côté de packs) : rien n'est fait.")
+
+items, manifests = [], {}
 packs = sorted((p for p in PACKS.iterdir() if p.is_dir()),
                key=lambda p: re.sub("§.", "", p.name).lower())   # sans les codes de couleur
 for number, pack in enumerate(packs):
-    progress("1/2 Lecture des packs", number, len(packs))
+    progress("1/3 Lecture des packs", number, len(packs))
     files = [p for p in sorted(pack.rglob("*")) if keep(p)]
     rel = {p.relative_to(pack).as_posix() for p in files}
+    rel = {r for r in rel if not filtre.exclu(r, allowed)}
+    manifests[pack.name] = sorted(rel - {"pack.mcmeta"})
     used = set()
 
     def add(key, name, cat, preview, paths):
@@ -303,33 +315,99 @@ for number, pack in enumerate(packs):
             if cat in ("Hammers", "Fastswords"): name = f"{cat[:-1].lower()}_{name}"
             add(r, name, cat, r, [x for x in (r, r + ".mcmeta") if x in rel])
 
-progress("1/2 Lecture des packs", len(packs), len(packs))
+progress("1/3 Lecture des packs", len(packs), len(packs))
 
-# Masqués : ils restent copiés avec le « pack de base », mais n'apparaissent pas dans la bibliothèque
-seen = {}
-for number, item in enumerate(items, 1):
-    if number % 25 == 0 or number == len(items):
-        progress("2/2 Recherche doublons", number, len(items))
+# ---------- empreintes ----------
+total = sum(map(len, manifests.values()))
+prints, done = {}, 0
+for pack, paths in manifests.items():
+    for r in paths:
+        suffix = Path(r).suffix.lower()
+        prints[pack, r] = fingerprint(PACKS / pack / r) + suffix
+        done += 1
+        if done % 200 == 0 or done == total: progress("2/3 Empreintes", done, total)
+
+# ---------- objets : doublons dans un pack, puis entre les packs ----------
+seen, groups = {}, {}
+for item in items:
     paths = item["files"]
     item["vanilla"] = all(is_vanilla(f) for f in paths)
     # plus de catégorie « Autres », et l'interface se limite à la barre du joueur
-    item["hidden"] = item["cat"] == "Autres" or any("/textures/items/patern/" in f or
-                         ("/gui/" in f and not f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in paths)
-    # assets/minecraft : trop de textures, on ne cherche pas les doublons
-    if any(f.startswith("assets/minecraft/") for f in paths):
-        item["sig"] = item["key"] + "|" + item["name"]   # unique
+    if item["cat"] == "Autres" or any("/textures/items/patern/" in f or ("/gui/" in f and not
+            f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in paths):
         continue
-    content = sorted(f.rsplit("/", 1)[1] + fingerprint(PACKS / item["pack"] / f) for f in paths)
-    item["sig"] = hashlib.md5("|".join([item["name"].lower(), *content]).encode()).hexdigest()
-    # doublon dans le même pack : un seul choix qui remplace tous les emplacements
-    first = seen.setdefault((item["pack"], item["sig"]), item)
-    if first is not item and not item["hidden"] and not first["hidden"]:
-        first["files"] = sorted(set(first["files"]) | set(paths))
-        item["hidden"] = True
+    pack = item["pack"]
+    if not any(f.startswith("assets/minecraft/") for f in paths):
+        # même contenu sous un autre chemin du même pack : un seul choix qui remplace tous les emplacements
+        twin = (pack, item["cat"], item["name"].lower(),
+                tuple(sorted(f.rsplit("/", 1)[1] + prints[pack, f] for f in paths)))
+        first = seen.setdefault(twin, item)
+        if first is not item:
+            first["files"] = sorted(set(first["files"]) | set(paths))
+            continue
+    groups.setdefault(id(item), item)
 
-# catalogue compact : les valeurs vides sont omises
-small = [{k: v for k, v in item.items() if v not in (None, False)} for item in items]
-text = json.dumps(small, ensure_ascii=False, separators=(",", ":"))
-(ROOT / "catalogue.json").write_text(text, encoding="utf-8")
-print(f"catalogue.json : {len(text.encode()) / 1e6:.1f} Mo")
-print(len(items), "choix dans le catalogue")
+names = [p.name for p in packs]
+number = {name: n for n, name in enumerate(names)}
+shared = {}
+for item in groups.values():
+    pack = item.pop("pack")
+    refs = sorted(set(item["files"]) | set(item.get("extra", [])) | ({item["anim"]} if item["anim"] else set()))
+    refs = [r for r in refs if (pack, r) in prints]
+    hashes = {r: prints[pack, r] for r in refs}
+    identity = json.dumps([item, hashes], sort_keys=True, ensure_ascii=False)
+    entry = shared.setdefault(identity, {**item, "h": hashes, "p": []})
+    if number[pack] not in entry["p"]: entry["p"].append(number[pack])
+
+# ---------- store : un fichier par contenu ----------
+STORE, DATA = ROOT / "store", ROOT / "data"
+wanted = {}
+for (pack, r), h in prints.items():
+    wanted.setdefault(h, PACKS / pack / r)
+for n, (h, source) in enumerate(wanted.items(), 1):
+    target = STORE / h[:2] / h
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    if n % 200 == 0 or n == len(wanted): progress("3/3 Copie dans store", n, len(wanted))
+for old in STORE.glob("[0-9a-f][0-9a-f]/*"):   # ce qui n'est plus utilisé
+    if old.name not in wanted: old.unlink()
+
+# ---------- catalogue ----------
+def write(path, value):
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    path.write_text(text, encoding="utf-8")
+    return len(text.encode())
+
+if DATA.exists(): shutil.rmtree(DATA)
+(DATA / "p").mkdir(parents=True)
+by_cat = {}
+for n, entry in enumerate(sorted(shared.values(), key=lambda e: e["p"][0])):
+    entry["id"] = n
+    by_cat.setdefault(entry["cat"], []).append({k: v for k, v in entry.items() if v not in (None, False)})
+
+# icônes des onglets : quelques textures 2D, pour ne pas charger les catégories au démarrage
+PREFER = [r"paladiumCore|_backpack", r"ancient_chestplate|endium_chestplate", r"titane_chestplate|_chestplate",
+          r"paladium_chestplate|_helmet", r"paladium_pickaxe|_pickaxe", r"paladium_sword|_sword", r"StickOfGod|Stick$"]
+index = {"packs": names, "cats": {}, "icons": []}
+size, biggest = 0, 0
+for n, (cat, entries) in enumerate(sorted(by_cat.items())):
+    written = write(DATA / f"c{n}.json", entries)
+    size, biggest = size + written, max(biggest, written)
+    index["cats"][cat] = {"file": f"c{n}.json", "vanilla": all(e.get("vanilla") for e in entries)}
+    flat = [e for e in entries if not e.get("anim") and not any(f.endswith("/model.json") for f in e["files"])]
+    picks = [flat[0]] if flat else []
+    for pattern in PREFER:
+        picks += [e for e in flat if re.search(pattern, e["name"])][:1]
+    index["icons"] += list({e["id"]: e for e in picks}.values())
+size += write(DATA / "index.json", index)
+for name, paths in manifests.items():
+    files = {r: prints[name, r] for r in paths}
+    size += write(DATA / "p" / f"{number[name]}.json",
+                  {"files": {r: h for r, h in files.items() if not is_vanilla(r)},
+                   "vanilla": {r: h for r, h in files.items() if is_vanilla(r)}})
+
+bytes_store = sum(f.stat().st_size for f in STORE.glob("??/*"))
+print(f"store : {len(wanted)} fichiers ({bytes_store / 1e9:.2f} Go) pour {total} fichiers dans les packs")
+print(f"data  : {size / 1e6:.1f} Mo (plus grosse catégorie : {biggest / 1e6:.1f} Mo)")
+print(sum(map(len, by_cat.values())), "choix dans le catalogue")

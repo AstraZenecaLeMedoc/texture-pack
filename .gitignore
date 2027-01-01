@@ -1,5 +1,8 @@
 .DS_Store
 Thumbs.db
 __pycache__/
-# les textures sont hébergées sur R2
+# restent sur le PC : les originaux, la référence, et store/ (envoyé sur R2)
 packs/
+store/
+TexturesPaladium*/
+catalogue.json
