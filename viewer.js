@@ -109,7 +109,8 @@ function bedrockModel(file, map) {
       const uv = Array.isArray(c.uv) ? boxUV(c.uv, c.size, c.mirror ?? b.mirror) : faceUV(c.uv);
       const mesh = new THREE.Mesh(
         boxGeometry([sx + grow, sy + grow, sz + grow], uv, tw, th),
-        material(map, !sx || !sy || !sz));
+        // calque « outline » : un cube retourné dont on ne voit que le fond, ce qui dessine le contour
+        material(map, !sx || !sy || !sz || (!!b.properties?.outline && (sx + grow) * (sy + grow) * (sz + grow) < 0)));
       const center = new THREE.Vector3(-(ox + sx / 2), oy + sy / 2, oz + sz / 2);
       const p = c.pivot ? pivot(c.pivot) : center;
       const holder = new THREE.Group();
@@ -348,7 +349,7 @@ async function mineral(item, url) {
     }
     return { object, parts, model: null, animations: {}, updates };
   }
-  await Promise.all([item.faces && cube('block', item.faces, 11), item.ore && cube('ore', { side: item.ore }, -11)]);
+  await Promise.all([item.faces && cube('block', item.faces, item.ore || item.gem ? 11 : 0), item.ore && cube('ore', { side: item.ore }, -11)]);
   if (item.gem) {
     const { tex, animate } = await frameTexture(item, item.gem, url);
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(11, 11), material(tex));
@@ -465,7 +466,13 @@ async function build(item, url) {
   const object = new THREE.Group(), updates = [];
   let model = null, animations = {};
 
-  if (file('/model.json')) {
+  if (item.model) {   // modèle fixe, désigné par le catalogue (marteau avec une pierre)
+    const [skin, geometry] = await Promise.all([
+      texture(url(item.pack, item.preview), item.anim && url(item.pack, item.anim)), json(url(item.pack, item.model))]);
+    model = bedrockModel(geometry, skin.tex);
+    updates.push(skin.animate);
+    object.add(model.root);
+  } else if (file('/model.json')) {
     const [skin, geometry, moves] = await Promise.all([
       texture(file('/texture.png'), file('/texture.png.mcmeta')), json(file('/model.json')),
       file('/animation.json') ? json(file('/animation.json')) : {}]);
@@ -484,8 +491,9 @@ async function build(item, url) {
     }
   } else if (item.m === 'worn') {
     for (const [suffix, pieces] of [['_1.png', LAYER1], ['_2.png', LAYER2]]) {
-      if (!file(suffix)) continue;
-      const skin = await texture(file(suffix));
+      const path = file(suffix) || (suffix === '_1.png' && file('roller.png'));   // le roller n'a pas de _1
+      if (!path) continue;
+      const skin = await texture(path);
       object.add(layer(skin.tex, pieces));
     }
   } else {   // arme en 2D : l'image tenue dans la main
@@ -519,6 +527,8 @@ function defaults(animations) {
   return { form, anim };
 }
 
+const fromBehind = item => item.set === 'jetpack';   // les réservoirs sont dans le dos
+
 export function createViewer(url, isArmor) {
   const box = $('viewer');
   const main = stage(box.clientWidth || 300, box.clientHeight || 300);
@@ -538,7 +548,7 @@ export function createViewer(url, isArmor) {
   }).observe(box);
 
   const thumb = stage(240, 300);
-  let armor = null, weapon = null, start = performance.now(), request = 0;
+  let armor = null, weapon = null, behind = false, start = performance.now(), request = 0;
 
   const option = name => new Option(name, name);
   const restart = () => { start = performance.now(); };
@@ -613,6 +623,12 @@ export function createViewer(url, isArmor) {
     }
     $('layers').hidden = !armor?.explode;
     if (built.explode) { exploded = false; layout(); }
+    if (fromBehind(item) !== behind) {   // la caméra passe de l'autre côté du mannequin
+      behind = !behind;
+      main.camera.position.x *= -1;
+      main.camera.position.z *= -1;
+      controls.update();
+    }
     main.dummy.visible = !isProp;
     if (weapon) weapon.object.visible = !isProp;
     main.scene.add(built.object);
@@ -657,12 +673,12 @@ export function createViewer(url, isArmor) {
   });
 
   // Recule la caméra pour que tout tienne (ailes comprises)
-  function frameArmor(object) {
+  function frameArmor(object, back) {
     const bounds = new THREE.Box3(new THREE.Vector3(-8, 0, -4), new THREE.Vector3(8, 32, 4));
     object.updateMatrixWorld(true);
     object.traverseVisible(o => { if (o.isMesh) bounds.expandByObject(o); });
     const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-    const direction = new THREE.Vector3(35, 12, -75).normalize();
+    const direction = new THREE.Vector3(35, 12, back ? 75 : -75).normalize();
     return { center: sphere.center, position: direction.multiplyScalar(sphere.radius * 3).add(sphere.center) };
   }
 
@@ -681,7 +697,8 @@ export function createViewer(url, isArmor) {
       cube.position.x = 0;
       cube.rotation.y = Math.PI;
       renderAlone(cube, true);
-      ctx.drawImage(thumb.renderer.domElement, 0, 30, 240, 240, 0, y, 165, 165);
+      const alone = !ore && !gem;   // un bloc seul se centre
+      ctx.drawImage(thumb.renderer.domElement, 0, 30, 240, 240, alone ? 37 : 0, alone ? 68 : y, 165, 165);
       cube.rotation.y = 0;
       cube.position.x = x;
       home.add(cube);
@@ -702,7 +719,7 @@ export function createViewer(url, isArmor) {
     }
     if (isArmor(item)) {
       thumb.scene.add(built.object);
-      card.view ||= frameArmor(built.object);
+      card.view ||= frameArmor(built.object, fromBehind(item));
       thumb.camera.position.copy(card.view.position);
       thumb.camera.lookAt(card.view.center);
       thumb.renderer.render(thumb.scene, thumb.camera);

@@ -55,7 +55,7 @@ CHESTS = re.compile(r"assets/(minecraft/textures/entity/chest/(?!.*copie)|ironch
 
 # Vanilla conservé quand on retire le reste : obsidienne, enclumes, minerais, bedrock, potions
 KEPT_VANILLA = re.compile(r"assets/minecraft/textures/("
-    r"blocks/(obsidian|anvil_\w+|\w+_ore|bedrock|(diamond|emerald|gold|iron|coal|redstone|lapis)_block|quartz_block_\w+)"
+    r"blocks/(obsidian|anvil_\w+|\w+_ore|bedrock|(diamond|emerald|gold|iron|coal|redstone|lapis)_block)"
     r"|items/(diamond|emerald|iron_ingot|gold_ingot|gold_nugget|coal|redstone_dust|quartz|dye_powder_blue|potion_\w+)"
     r"|misc/enchanted_item_glint)\.png")
 
@@ -141,6 +141,8 @@ def block_models(rel):
     for r in sorted(rel):
         if r.startswith(palamod + "caveblock/") and r.endswith(".png"):
             yield "Pillage", Path(r).stem, {"side": r}, []
+        if r.startswith("assets/palaspawner/textures/blocks/spawner_structure_") and r.endswith(".png"):
+            yield "Obsidienne", Path(r).stem, {"side": r}, []
         if r.startswith(palamod + "slime/") and r.endswith(".png"):
             yield "Slime Pad", Path(r).stem, {"side": r}, []
     top = vanilla + "anvil_top_damaged_0.png"
@@ -180,12 +182,16 @@ TRAVEL = {"travel_slimy": ("travel", "helmet"), "travel_jumpchest": ("travel", "
           "travel_leggings": ("travel", "leggings"), "travel_boots": ("travel", "boots"),
           "travel_hood": ("travel_hood", "helmet"), "travel_scuba": ("travel_scuba", "helmet")}
 
+SINGLE = {"assets/palamod/textures/items/roller.png": ("roller", "boots"),   # un seul objet par ensemble
+          "assets/palamod/textures/items/jetpack.png": ("jetpack", "chestplate")}
+
 def armor_piece(path):
     """(ensemble, emplacement, niveau) d'un objet d'armure, sinon None. Chemin en minuscules."""
     if "/textures/items/" not in path or not path.endswith(".png"): return None
     name = path.rsplit("/", 1)[1][:-4]
     if name.startswith("empty_armor_slot") or "placeholder" in name: return None   # pas des armures
     if name in TRAVEL: return (*TRAVEL[name], None)
+    if path in SINGLE: return (*SINGLE[path], None)
     m = re.fullmatch(r"(.+?)_(helmet|chestplate|leggings|boots)(?:_level_(\d))?(?:_overlay)?", name)
     return (m[1], m[2], int(m[3]) if m[3] else None) if m else None
 
@@ -261,19 +267,21 @@ for number, pack in enumerate(packs):
     def meta(paths):
         return set(paths) | {r + ".mcmeta" for r in paths if r + ".mcmeta" in rel}
 
-    # Marteau Ancient : le modèle normal, puis un modèle animé par pierre
+    # Marteau Ancient : une arme, avec un état normal et un par pierre légendaire (modèle fixe)
     hammer = "assets/palamod/textures/items/ancient_hammer/"
     folder = lambda d: {r for r in rel if r.rsplit("/", 1)[0] == d}
     if hammer + "normal/model.json" in rel and hammer + "normal/texture.png" in rel:
-        add(hammer + "normal", "ancient_hammer (3D)", "Hammers", hammer + "normal/texture.png", folder(hammer + "normal"))
+        extra = meta({r for r in (hammer + "corrupted.png",) if r in rel})
+        add(hammer + "normal", "ancient_hammer (3D)", "Marteau Ancient", hammer + "normal/texture.png",
+            folder(hammer + "normal") | extra, stone="normal")
     for stone in ("chaos", "fortune", "invisibility", "jobs", "power", "teleportation"):
-        anim = f"{hammer}effect/{stone}/anim"
-        if anim + "/model.json" in rel and anim + "/texture.png" in rel:
-            paths = folder(anim) | folder(f"{hammer}effect/{stone}/player")
-            paths |= meta({r for r in (f"{hammer}evolve/legendarystone_{stone}.png",) if r in rel})
-            # modèle commun aux six : copié avec le choix, sans les mettre en concurrence
-            also = [r for r in (hammer + "evolve/model.json",) if r in rel]
-            add(anim, f"ancient_hammer {stone} (3D)", "Hammers", anim + "/texture.png", paths, also=also)
+        # modèle commun aux six : copié avec le choix, sans les mettre en concurrence
+        model, skin = hammer + "evolve/model.json", f"{hammer}evolve/legendarystone_{stone}.png"
+        if model in rel and skin in rel:
+            anim = f"{hammer}effect/{stone}/anim"
+            paths = folder(anim) | folder(f"{hammer}effect/{stone}/player") | meta({skin})
+            add(anim, f"ancient_hammer {stone} (3D)", "Marteau Ancient", skin, paths,
+                also=[model], model=model, stone=stone)
 
     # Modèles 3D : un dossier avec model.json = un seul choix
     for d in sorted({r.rsplit("/", 1)[0] for r in rel if r.endswith("/model.json") and "/models/" in r}):
@@ -310,6 +318,11 @@ for number, pack in enumerate(packs):
 
     for name, block, ore, gem in minerals(rel):
         faces = {role: r for role, r in block.items() if r in rel}
+        # Bloc vanilla hors exceptions (quartz) à part : « Sans vanilla » le masque sans masquer le filon
+        if faces and all(map(is_vanilla, faces.values())):
+            add(f"Minerais:{name}_block", f"{name}_block", "Minerais", faces["side"], meta(faces.values()),
+                faces=faces, ore=None, gem=None)
+            faces = {}
         parts = {"faces": faces if "side" in faces else None,
                  "ore": ore if ore in rel else None, "gem": gem if gem in rel else None}
         paths = set(faces.values()) | {r for r in (parts["ore"], parts["gem"]) if r}
@@ -345,6 +358,10 @@ for number, pack in enumerate(packs):
     for cat, name, faces, extra in block_models(rel - used):
         add(f"{cat}:{name}", name, cat, faces["side"], meta(set(faces.values()) | set(extra)), faces=faces)
 
+    roller = "assets/palamod/textures/models/roller.png"   # un calque unique, comme des bottes
+    if roller in rel:
+        add("armor:roller:0", "roller", "Armures", roller, meta([roller]), set="roller", m="worn")
+
     # Armures classiques portées : calques _1 et _2 (images deux fois plus larges que hautes)
     layers = {}
     for r in sorted(rel - used):
@@ -355,7 +372,7 @@ for number, pack in enumerate(packs):
         base = [r for r in paths if not r.endswith("_overlay.png")]
         if not base: continue
         armor = re.sub(r"_(armor|layer)$", "", name)
-        add(f"armor:{armor}:0", stem(base[0])[:-2], "Armures", base[0], meta(paths), set=armor, m="worn")
+        add(f"armor:{armor}:0", armor if armor == "jetpack" else stem(base[0])[:-2], "Armures", base[0], meta(paths), set=armor, m="worn")
 
     for r in sorted(rel - used):
         if r.endswith(".png") and "/textures/" in r:

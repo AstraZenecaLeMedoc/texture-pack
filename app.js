@@ -44,13 +44,13 @@ let size = { cols: 4, rows: 2, height: 260 };
 const TILE = 130, HEADER = 40;
 
 // Catégories affichées dans les onglets ; celles-ci sont rangées par pack
-const MERGE = { Pelles: 'Outils', Pioches: 'Outils', Haches: 'Outils', Hammers: 'Outils', Fastswords: 'Outils',
+const MERGE = { 'Marteau Ancient': 'PvP', Pelles: 'Outils', Pioches: 'Outils', Haches: 'Outils', Hammers: 'Outils', Fastswords: 'Outils',
                 Broadswords: 'Outils', 'Builder wands': 'Outils', 'Épées': 'PvP', 'Potion launcher': 'PvP', Arc: 'PvP',
                 Deltaplane: 'PvP', Backpacks: 'PvP', 'Infernal Knocker': 'PvP', Potions: 'PvP', Aimant: 'PvP',
                 'Boule de neige': 'PvP' };
 // Ordre des objets à l'intérieur d'un pack
 const ORDER = ['Pioches', 'Haches', 'Pelles', 'Hammers', 'Fastswords', 'Broadswords', 'Builder wands',
-               'Épées', 'Potion launcher', 'Arc', 'Deltaplane', 'Backpacks', 'Infernal Knocker', 'Potions', 'Aimant',
+               'Épées', 'Marteau Ancient', 'Potion launcher', 'Arc', 'Deltaplane', 'Backpacks', 'Infernal Knocker', 'Potions', 'Aimant',
                'Boule de neige'];
 const rank = i => (ORDER.indexOf(i.cat) + 1) || ORDER.length + 1;
 const GLINT = 'Enchanted item glint';
@@ -59,7 +59,19 @@ const MAIN = ['Armures', 'Outils', 'PvP', 'Pillage', 'Sticks', ...PROPS, GLINT, 
 const SLOTS = ['helmet', 'chestplate', 'leggings', 'boots'];
 const SETS = ['ancient', 'endium', 'paladium', 'paladium_green', 'titane', 'amethyst', 'mixed_endium', 'travel',
               'travel_hood', 'travel_scuba'];   // les autres ensuite, par nom
-const levels = new Map();   // case d'armure -> niveau affiché
+const levels = new Map();   // case à états (armure, marteau) -> niveau ou pierre affiché
+const STONES = [['normal', 'Normal'], ['power', 'Power'], ['teleportation', 'Teleportation'], ['chaos', 'Chaos'],
+                ['fortune', 'Fortune'], ['invisibility', 'Invisibility'], ['jobs', 'Jobs']];   // icons/stone_*.png
+const FIRST_MACHINES = ['Grinder', 'Guardian Box'];
+const machineRank = i => (FIRST_MACHINES.indexOf(i.name) + 1) || FIRST_MACHINES.length + 1;
+// les variantes « paladium_custom » se rangent juste après l'armure en paladium, dont elles partagent les objets
+const isCustom = set => set.startsWith('paladium_custom');
+const setRank = set => isCustom(set) ? SETS.indexOf('paladium') + 0.5
+  : SETS.includes(set) ? SETS.indexOf(set) : SETS.length;
+// Onglets qui ont leur image dans icons/
+const TAB_ICONS = { '': 'Tout', Armures: 'armures', 'Slime Pad': 'Slime_Pad',
+                    ...Object.fromEntries(['Outils', 'PvP', 'Pillage', 'Sticks', 'Minerais', 'Liquides', 'Machines',
+                      'Coffres', 'Obsidienne', 'Enclume', 'Spike', 'Interface'].map(n => [n, n])) };
 const removed = item => item.vanilla && $('novanilla').checked;
 
 // Barre du joueur : [texture, x, y, largeur, hauteur] sur une zone de 182 x 76
@@ -103,11 +115,12 @@ function setTheme(dark) {
 }
 
 const isArmor = i => !!i.m;   // un modèle d'armure (3D ou portée), pas un objet
-const hasModel = i => i.files.some(f => f.toLowerCase().endsWith('/model.json'));
+const hasModel = i => !!i.model || i.files.some(f => f.toLowerCase().endsWith('/model.json'));
 const is3D = i => isArmor(i) || PROPS.includes(i.cat) || !!i.faces || hasModel(i);
 const isWeapon = i => i.cat === 'Épées' && !i.files.some(f => f.includes('/patern/'));
 const hasPreview = i => is3D(i) || isWeapon(i) || i.cat === GLINT;
-const wide = i => (i.multi || i.big) && size.cols > 1;   // occupe 2 x 2 cases
+const isBig = i => !!(i.multi || i.big || (i.files && hasModel(i)));   // modèles 3D et multiblocs
+const wide = i => isBig(i) && size.cols > 1;   // occupe 2 x 2 cases
 
 // L'enchantement se montre sur les pièces en paladium choisies
 function paladium() {
@@ -305,13 +318,23 @@ function paginate(groups) {
   return pages;
 }
 
-// Packs dont une armure a été choisie : proposés en premier
-const suggested = () => new Set([...chosen.values()].filter(c => c.cat === 'Armures').map(c => c.pack));
+// Packs où l'on a déjà choisi quelque chose : proposés en premier (ceux d'une armure avant les autres)
+function suggested() {
+  const packs = new Map();
+  for (const c of chosen.values()) packs.set(c.pack, Math.max(packs.get(c.pack) || 0, c.cat === 'Armures' ? 2 : 1));
+  return packs;
+}
+// l'ordre ne change pas pendant qu'on feuillette les pages
+let first = new Map(), firstFor = null;
+const starText = weight => weight && ` Suggéré : même pack que ${weight === 2 ? 'ton armure' : 'ta sélection'}`;
+// sur téléphone, seule l'étoile reste
+const starBadge = text => el('span', { className: 'star', title: '★' + text }, '★', el('span', {}, text));
 
 // Une section par pack, dessinée comme la barre du joueur en jeu
-function hud({ pack, all, part }) {
+function hud({ pack, all, part }, star) {
   const pick = el('button', { className: 'pick', all, onclick: () => toggleGroup(all, pack) });
   const head = el('div', { className: 'head' }, el('span', { className: 'name', title: strip(pack) }, formatted(pack)), pick);
+  if (star) head.append(starBadge(star));
   const board = el('div', { className: 'hud' });
   board.style.width = `${182 * hudScale}px`;
   board.style.height = `${76 * hudScale}px`;
@@ -409,8 +432,43 @@ function armorTile(tile) {
   return node;
 }
 
+// Une case pour le marteau Ancient : le modèle de la pierre choisie et un bouton par pierre
+function hammerTile(tile) {
+  const key = tile.pack + '\nhammer';
+  const stones = STONES.filter(([stone]) => tile.stones[stone]);
+  const stone = tile.stones[levels.get(key)] ? levels.get(key) : stones[0][0];
+  const main = choice(view(tile.stones[stone], tile.pack), 'card', i => viewer ? look(i) : toggle(i));
+  const side = el('div', { className: 'side' });
+  const node = el('div', { className: wide(tile) ? 'tile multi' : 'tile' }, main, side);
+  side.append(el('div', { className: 'levels stones' }, ...stones.map(([n, label]) => {
+    const button = el('button', { className: 'level', title: label }, el('img', { src: `icons/stone_${n}.png`, alt: '' }));
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-current', n === stone);
+    button.onclick = () => {
+      const watching = Object.values(tile.stones).some(s => viewed?.base === s && viewed.pack === tile.pack);
+      levels.set(key, n);
+      node.replaceWith(hammerTile(tile));
+      if (watching) look(view(tile.stones[n], tile.pack));
+      else updateSelection();
+    };
+    return button;
+  })));
+  return node;
+}
+
+// Réunit les états du marteau d'un pack, à la place du premier
+function withHammer(pack, list) {
+  const tile = { pack, stones: {}, big: true };
+  return list.flatMap(i => {
+    if (!i.stone) return [i];
+    const first = !Object.keys(tile.stones).length;
+    tile.stones[i.stone] = i;
+    return first ? [tile] : [];
+  });
+}
+
 // Regroupe les armures d'un pack par ensemble : les modèles 3D d'abord
-function armorTiles(pack, list) {
+function armorTiles(pack, list, shared) {
   const sets = new Map();
   for (const i of list) {
     if (!sets.has(i.set)) sets.set(i.set, { pack, set: i.set, models: {}, parts: {}, levels: new Set() });
@@ -421,21 +479,24 @@ function armorTiles(pack, list) {
   }
   const tiles = [...sets.values()];
   for (const tile of tiles) {
+    if (isCustom(tile.set) && shared) tile.parts = { 0: shared };
     tile.levels = [...tile.levels].sort();
     const models = Object.values(tile.models);
     tile.big = tile.levels.length > 1 || models.some(m => m.m === '3d');
     tile.order = [models.some(m => m.m === '3d') ? 0 : tile.big ? 1 : models.length ? 2 : 3,
-                  (SETS.indexOf(tile.set) + 1) || SETS.length + 1];
+                  setRank(tile.set)];
   }
-  return tiles.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.set.localeCompare(b.set));
+  return tiles.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]
+    || a.set.localeCompare(b.set, 'fr', { numeric: true }));
 }
 
 function section({ pack, all, part }, star) {
   const pick = el('button', { className: 'pick', all, onclick: () => toggleGroup(all, pack) });
   const head = el('div', { className: 'head' }, el('span', { className: 'name', title: strip(pack) }, formatted(pack)), pick);
-  if (star) head.append(el('span', { className: 'star' }, '★ Suggéré : même pack que ton armure'));
+  if (star) head.append(starBadge(star));
   const slots = el('div', { className: 'slots' },
-    ...part.map(entry => entry.set && entry.parts ? armorTile(entry) : card(view(entry, pack))));
+    ...part.map(entry => entry.stones ? hammerTile(entry)
+      : entry.set && entry.parts ? armorTile(entry) : card(view(entry, pack))));
   slots.style.gridTemplateColumns = `repeat(${size.cols}, minmax(0, 1fr))`;
   return el('section', {}, head, slots);
 }
@@ -451,7 +512,8 @@ async function render() {
   const q = $('q').value.trim().toLowerCase();
   const filter = $('pack').value;
   const { unlocked } = paladium();
-  const first = ['Outils', 'PvP'].includes(cat) ? suggested() : new Set();
+  const shownKey = [cat, q, filter, $('novanilla').checked].join('\n');
+  if (shownKey !== firstFor) { firstFor = shownKey; first = suggested(); }
   const byPack = new Map();   // chaque pack montre tout ce qu'il contient, même ce qu'un autre a aussi
   let total = 0;
   for (const i of items) {
@@ -466,19 +528,33 @@ async function render() {
     }
   }
   $('status').textContent = total ? `${total} résultat(s)` : 'Aucun résultat.';
+  const plates = new Map();   // pack -> ses objets en paladium, même si la recherche les écarte
+  if (cat === 'Armures') {
+    for (const i of items) {
+      if (i.set !== 'paladium' || !i.slot || removed(i)) continue;
+      for (const pack of i.owners) {
+        if (!plates.has(pack)) plates.set(pack, {});
+        plates.get(pack)[i.slot] = i;
+      }
+    }
+  }
 
   const groups = [...byPack].map(([pack, all]) => {
     if (cat === 'Outils' || cat === 'PvP') all.sort((a, b) => rank(a) - rank(b));
-    return { pack, all, list: cat === 'Armures' ? armorTiles(pack, all) : all };
+    if (cat === 'Machines') all.sort((a, b) => machineRank(a) - machineRank(b) || a.name.localeCompare(b.name));
+    const list = cat === 'Armures' ? armorTiles(pack, all, plates.get(pack))
+      : cat === 'Interface' ? all : withHammer(pack, all);
+    if (cat !== 'Interface') list.sort((a, b) => isBig(b) - isBig(a));   // les cases 2 x 2 en tête de chaque pack
+    return { pack, all, list };
   }).sort((a, b) => index.packs.indexOf(a.pack) - index.packs.indexOf(b.pack));
-  groups.sort((a, b) => first.has(b.pack) - first.has(a.pack));
+  groups.sort((a, b) => (first.get(b.pack) || 0) - (first.get(a.pack) || 0));
   const isHud = cat === 'Interface';
   const pages = isHud ? paginateHud(groups) : paginate(groups);
   page = Math.max(0, Math.min(page, pages.length - 1));
   $('page').textContent = `Page ${page + 1} / ${pages.length}`;
   $('prev').disabled = page === 0;
   $('next').disabled = page >= pages.length - 1;
-  $('grid').replaceChildren(...pages[page].map(entry => isHud ? hud(entry) : section(entry, first.has(entry.pack))));
+  $('grid').replaceChildren(...pages[page].map(entry => (isHud ? hud : section)(entry, starText(first.get(entry.pack)))));
   updateSelection();
 }
 
@@ -607,21 +683,25 @@ function renderTabs() {
   const present = new Set(Object.entries(index.cats).filter(([, c]) => !removed(c)).map(([name]) => MERGE[name] || name));
   const names = [...MAIN, ...[...present].filter(n => !MAIN.includes(n)).sort((a, b) => a.localeCompare(b, 'fr'))]
     .filter(n => present.has(n));
-  // icône de chaque onglet : une texture 2D tirée des packs
-  const prefer = { '': /paladiumCore|_backpack/, 'Outils': /paladium_pickaxe|_pickaxe/, 'PvP': /paladium_sword|_sword/,
-                   'Sticks': /StickOfGod|Stick$/, 'Pillage': /^dynamite$/, 'Slime Pad': /slime_green/ };
+  // icône de chaque onglet : l'image de icons/, sinon une texture 2D tirée des packs
+  const own = name => {
+    const img = el('img', { src: `icons/${TAB_ICONS[name]}.png`, alt: '', className: 'own' });
+    img.onload = () => img.classList.toggle('smooth', img.naturalWidth > 32);   // les petites restent nettes
+    img.onerror = () => img.replaceWith(MAIN.includes(name) ? '' : 'Tout');
+    return img;
+  };
   const flat = index.icons.map(i => view(i, i.owners[0]));
   $('tabs').replaceChildren(...['', ...names].map(name => {
-    const icon = (prefer[name] && flat.find(i => prefer[name].test(i.name))) || flat.find(i => i.group === name);
+    const icon = name in TAB_ICONS ? null : flat.find(i => i.group === name);
     const tab = el('button', { title: name || 'Tout' },
-      ...(name === 'Armures' ? [el('img', { className: 'smooth', src: 'icons/armures.png', alt: '' })]
+      ...(name in TAB_ICONS ? [own(name)]
         : icon ? [el('img', { crossOrigin: 'anonymous', src: url(icon.pack, icon.preview), alt: '' })] : []),
-      ...(MAIN.includes(name) ? [el('span', {}, name)] : icon ? [] : [(name || 'Tout').slice(0, 2)]));
+      ...(MAIN.includes(name) ? [el('span', {}, name)] : name in TAB_ICONS || icon ? [] : [name.slice(0, 2)]));
     tab.setAttribute('aria-label', name || 'Tout');
     tab.setAttribute('aria-pressed', name === cat);
     tab.onclick = () => {
       if (tab.classList.contains('locked')) return void ($('status').textContent = 'Choisis d\'abord une armure ou une épée en paladium.');
-      cat = name; page = 0;
+      cat = name; page = 0; firstFor = null;
       $('title').textContent = name || 'Tout';
       for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === tab);
       render();
