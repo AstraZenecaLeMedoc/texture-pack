@@ -614,24 +614,170 @@ function choose(list) {
   for (const item of added) chosen.set(item.key, item);
 }
 
+// ---------- la sélection gardée d'une visite à l'autre et partagée par lien ----------
+// Un code compact : le pack de base, puis, par catégorie et par pack, une empreinte de chaque objet choisi.
+// Des empreintes de noms plutôt que des numéros : ils changent quand on ajoute des packs.
+const SAVED = 'texturepack-selection';
+let restoring = false, touched = false;
+function short(text) {   // FNV-1a, 32 bits
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+const itemId = i => short(i.key + '\n' + i.name);
+
+function encodeSelection() {
+  const groups = new Map();
+  for (const c of chosen.values()) {
+    const id = c.cat + '\n' + c.pack;
+    if (!groups.has(id)) groups.set(id, { cat: c.cat, pack: c.pack, ids: [] });
+    groups.get(id).ids.push(itemId(c));
+  }
+  const base = $('base').value;
+  if (!groups.size && !base) return '';
+  const words = [base ? short(base) : 0];
+  for (const g of groups.values()) words.push(short(g.cat), short(g.pack), g.ids.length, ...g.ids);
+  const bytes = new Uint8Array(1 + words.length * 4);
+  bytes[0] = 1;   // version du format
+  const data = new DataView(bytes.buffer);
+  words.forEach((word, n) => data.setUint32(1 + n * 4, word));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// Lève une erreur si le code est abîmé ou coupé
+function decodeSelection(code) {
+  const bytes = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  if (bytes[0] !== 1 || bytes.length < 5 || (bytes.length - 1) % 4) throw new Error('code');
+  const data = new DataView(bytes.buffer);
+  const words = Array.from({ length: (bytes.length - 1) / 4 }, (_, n) => data.getUint32(1 + n * 4));
+  const groups = [];
+  for (let n = 1; n < words.length;) {
+    const [cat, pack, count] = words.slice(n, n + 3);
+    const ids = words.slice(n + 3, n + 3 + count);
+    if (ids.length !== count) throw new Error('code');
+    groups.push({ cat, pack, ids });
+    n += 3 + count;
+  }
+  return { base: words[0], groups };
+}
+
+// On n'enregistre que les changements faits à la main : un objet momentanément absent du site n'est pas oublié
+function save() {
+  if (restoring) { touched = true; return; }
+  try {
+    const code = encodeSelection();
+    if (code) localStorage.setItem(SAVED, code);
+    else localStorage.removeItem(SAVED);
+  } catch {}
+}
+const savedCode = () => { try { return localStorage.getItem(SAVED); } catch { return null; } };
+
+function note(text) {
+  $('note').textContent = text;
+  $('note').hidden = !text;
+}
+
+// Remplace la sélection par celle du code ; renvoie le nombre d'objets qui n'existent plus
+async function restore({ base, groups }) {
+  restoring = true; touched = false;
+  chosen.clear();
+  $('base').value = index.packs.find(p => short(p) === base) || '';
+  updateSelection(); renderChosen();
+  const cats = new Map(Object.keys(index.cats).map(name => [short(name), name]));
+  await ensure(groups.map(g => cats.get(g.cat)).filter(Boolean));
+  let missing = base && !$('base').value ? 1 : 0;
+  for (const g of groups) {
+    const owned = new Map();   // empreinte de l'objet -> [objet, pack]
+    for (const item of await loaded.get(cats.get(g.cat)) || []) {
+      const pack = item.owners.find(o => short(o) === g.pack);
+      if (pack) owned.set(itemId(item), [item, pack]);
+    }
+    for (const id of g.ids) {
+      const found = owned.get(id);
+      if (!found) missing++;
+      else if (!chosen.has(found[0].key)) chosen.set(found[0].key, view(...found));
+    }
+  }
+  restoring = false;
+  if (touched) save();
+  updateSelection(); renderChosen();
+  return missing;
+}
+
+// À l'ouverture de la page, ou quand on colle un lien dans l'onglet déjà ouvert
+async function openSelection(firstVisit) {
+  const shared = new URLSearchParams(location.hash.slice(1)).get('p');
+  if (shared !== null) history.replaceState(null, '', location.pathname + location.search);
+  else if (!firstVisit) return;
+  const saved = savedCode();
+  let wanted = null, fromLink = false, message = '';
+  if (shared !== null && shared !== saved) {
+    try {
+      const decoded = decodeSelection(shared);
+      if (!saved || confirm('Ce lien contient une sélection. Remplacer la tienne par celle-ci ?')) {
+        wanted = decoded; fromLink = true;
+      }
+    } catch {
+      message = 'Ce lien est incomplet ou abîmé.';
+    }
+  }
+  if (!wanted && firstVisit && saved) {
+    try { wanted = decodeSelection(saved); } catch {}
+  }
+  note(message);
+  if (message || fromLink) setSide(true);
+  if (!wanted) return;
+  try {
+    const missing = await restore(wanted);
+    firstFor = null; render();   // les packs de la sélection reprise passent en premier
+    if (fromLink) {
+      setSide(true);
+      if (!touched) try { localStorage.setItem(SAVED, shared); } catch {}
+    }
+    if (missing) note(`${missing} élément(s) de la sélection n'existent plus sur le site.`);
+  } catch {
+    note('Impossible de reprendre la sélection. Recharge la page pour réessayer.');
+  }
+}
+
+async function share() {
+  const link = `${location.origin}${location.pathname}#p=${encodeSelection()}`;
+  try {
+    await navigator.clipboard.writeText(link);
+    $('share').textContent = 'Lien copié !';
+    setTimeout(() => $('share').textContent = 'Copier le lien', 2000);
+  } catch {
+    prompt('Copie ce lien :', link);
+  }
+}
+
+function clearSelection() {
+  if (!confirm('Vider complètement ton pack ?')) return;
+  chosen.clear();
+  $('base').value = '';
+  note('');
+  save(); updateSelection(); renderChosen();
+}
+
 function toggleGroup(list, pack) {
   if (isFull(list, chosenFiles())) {
     const files = new Set(list.flatMap(i => i.files.map(f => stamp(i, f))));
     for (const [k, c] of chosen) if (c.files.some(f => files.has(stamp(c, f)))) chosen.delete(k);
   } else choose(list.map(i => view(i, pack)));
-  updateSelection(); renderChosen();
+  save(); updateSelection(); renderChosen();
 }
 
 function toggle(item) {
   if (picked(item)) chosen.delete(item.key);
   else choose([item]);
-  updateSelection(); renderChosen();
+  save(); updateSelection(); renderChosen();
 }
 
 function renderChosen() {
   $('count').textContent = chosen.size;
   labelToggle();
-  $('dl').disabled = !chosen.size && !$('base').value;
+  const empty = !chosen.size && !$('base').value;
+  for (const id of ['dl', 'share', 'clear']) $(id).disabled = empty;
   updateLock();
   const list = [...chosen.values()];
   $('chosen').replaceChildren(...list.slice(0, 100).map(item => {
@@ -725,7 +871,7 @@ Promise.all([
   options($('pack'), 'Tous les packs', index.packs);
   options($('base'), 'Aucun', index.packs);
   for (const id of ['q', 'pack']) $(id).oninput = () => { page = 0; render(); };
-  $('base').onchange = renderChosen;
+  $('base').onchange = () => { save(); renderChosen(); };
   $('novanilla').onchange = () => { page = 0; render(); };
   $('add').onclick = () => toggle(viewed);
   $('animate').onchange = () => viewer?.setAnimated($('animate').checked);
@@ -733,6 +879,9 @@ Promise.all([
     $(id).onclick = () => { page += step; render(); $('tabs').scrollIntoView(); };
   }
   $('dl').onclick = download;
+  $('share').onclick = share;
+  $('clear').onclick = clearSelection;
+  window.onhashchange = () => openSelection(false);
   $('toggle').onclick = () => setSide(document.body.classList.contains('closed'));
   $('close').onclick = () => setSide(false);
   $('theme').onclick = () => setTheme(document.documentElement.dataset.theme !== 'dark');
@@ -744,4 +893,5 @@ Promise.all([
   fit();
   render();
   new ResizeObserver(() => { if (fit()) render(); }).observe($('grid'));
+  openSelection(true);
 }).catch(() => $('status').textContent = 'Impossible de charger le catalogue.');

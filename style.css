@@ -54,6 +54,10 @@ aside select{padding:6px;color:#fff;background:#000;border:3px solid #a0a0a0}
 #viewer{flex:1 1 0;min-height:160px;background:#000;border:3px solid;border-color:var(--slot-lo) var(--slot-hi) var(--slot-hi) var(--slot-lo);overflow:hidden;touch-action:none}
 #viewer canvas{display:block}
 aside ul{flex:0 1 auto;min-height:0;max-height:22%;overflow:auto;list-style:none;padding:0}
+.actions{display:flex;gap:6px}
+.actions button{flex:1;justify-content:center}
+#note{color:#a00;font-size:14px}
+[data-theme=dark] #note{color:#f88}
 li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 8px;margin-bottom:4px;background:#777;color:#fff;text-shadow:1px 1px #222;overflow-wrap:anywhere}
 li button{color:#fff;background:#a33;border:2px solid #000;cursor:pointer}
 #close{display:none}

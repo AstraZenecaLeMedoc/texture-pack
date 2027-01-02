@@ -1,5 +1,6 @@
 """Quelles textures publier. Règles reprises de 3_nettoyer.py : rien n'est supprimé de packs/,
 les fichiers écartés ne sont simplement pas envoyés ni affichés."""
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,12 +64,19 @@ EXTENSIONS = (".db", ".ini", ".pdn")
 
 
 def reference():
-    """Chemins (à partir de assets) des textures du dossier de référence."""
-    for folder in sorted(ROOT.glob("TexturesPaladium*"), reverse=True):
+    """Chemins (à partir de assets) des textures du dossier TexturesPaladiumJJ_MM_AAAA le plus récent.
+    Les autres dossiers (TexturesPaladiumAntiXRay, copies...) sont ignorés."""
+    dated = []
+    for folder in ROOT.glob("TexturesPaladium*"):
+        m = re.fullmatch(r"TexturesPaladium(\d\d)_(\d\d)_(\d{4})", folder.name)
+        if m: dated.append((m[3], m[2], m[1], folder))   # année, mois, jour
+    for *_, folder in sorted(dated, reverse=True):
         for assets in (folder / "assets", folder / "Assets"):
             found = {f.relative_to(assets).as_posix().lower() for f in assets.rglob("*")
                      if f.is_file() and f.name.lower().endswith(".png")} if assets.is_dir() else set()
-            if found: return found
+            if found:
+                print(f"référence : {folder.name} ({len(found)} textures)")
+                return found
     return None
 
 
@@ -76,7 +84,7 @@ def exclu(chemin, autorisees):
     """chemin : à partir du dossier du pack, ex. assets/minecraft/textures/items/apple.png"""
     nom = chemin.rsplit("/", 1)[-1].lower()
     nom_interdit = (nom.startswith(DEBUTS) or nom.endswith(EXTENSIONS) or any(m in nom for m in MOTS))
-    if not chemin.startswith("assets/"):
+    if not chemin.lower().startswith("assets/"):   # certains packs écrivent « Assets »
         return nom_interdit
     rel = chemin[len("assets/"):].lower()
     if rel.startswith(GARDER):
