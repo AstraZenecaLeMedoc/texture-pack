@@ -35,14 +35,13 @@
   </section>
   <section id="apercu" class="panel" hidden>
     <div class="tools">
-      <button id="modeGame" class="mc">En jeu</button>
-      <button id="modeShow" class="mc">Vitrine</button>
       <label data-for="game">Viseur<select id="viseur"></select></label>
       <label data-for="game">Particules<select id="particules"></select></label>
       <label data-for="game">Mannequin<select id="dummyArmor"></select></label>
-      <label data-for="show" class="mc check"><input type="checkbox" id="ghosts" checked> Blocs manquants</label>
+      <label data-for="show" class="mc check"><input type="checkbox" id="ghosts" checked> Afficher ce qui manque</label>
       <button id="fullscreen" class="mc">Plein écran</button>
     </div>
+    <div class="view">
     <div id="stage">
       <div id="hud" data-for="game"></div>
       <canvas id="crosshair" data-for="game"></canvas>
@@ -59,8 +58,10 @@
         <div id="pickerList"></div>
       </div>
     </div>
+    <div id="checklist" data-for="show" aria-label="Items et blocs du pack"></div>
+    </div>
     <p class="hint" data-for="game">Clique pour frapper · 1 à 9 ou molette pour changer de case · clique une case pour choisir son objet</p>
-    <p class="hint" data-for="show">Glisse pour tourner · molette pour zoomer · survole un bloc pour voir son nom</p>
+    <p class="hint" data-for="show">Glisse pour tourner · molette pour zoomer · clique sur une case ou un bloc qui manque pour le choisir dans le catalogue</p>
   </section>
 </main>
 <aside id="side">

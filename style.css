@@ -133,10 +133,10 @@ body.previewing aside ul{max-height:none;flex:1 1 0}
 #apercu .tools label:not(.mc){display:flex;align-items:center;gap:4px}
 #apercu .tools label[data-empty="1"]{display:none}
 #apercu select{max-width:130px;padding:4px;color:#fff;background:#000;border:2px solid #a0a0a0;font:inherit}
-#stage{--s:2;position:relative;flex:1;min-height:0;overflow:hidden;background:#7fb2ff;border:3px solid #000;user-select:none;touch-action:none}
+#stage{--s:2;position:relative;flex:3;min-width:0;min-height:0;overflow:hidden;background:var(--slot);border:3px solid #000;user-select:none;touch-action:none}
 #stage>canvas:first-child{position:absolute;inset:0;width:100%;height:100%;display:block}
 #stage[data-mode=game]>canvas:first-child{cursor:pointer}
-#hud{position:absolute;left:2.6%;bottom:0;width:calc(var(--s) * 182px);height:calc(var(--s) * 63px);pointer-events:none}
+#hud{position:absolute;left:50%;transform:translateX(-50%);bottom:0;width:calc(var(--s) * 182px);height:calc(var(--s) * 63px);pointer-events:none}
 #hud img,#hud i{position:absolute;display:block;image-rendering:pixelated}
 #hud img{object-fit:fill}
 #hud .hslot{position:absolute;bottom:0;width:calc(var(--s) * 20px);height:calc(var(--s) * 21.5px);padding:0;background:none;border:0;cursor:pointer;pointer-events:auto}
@@ -160,11 +160,21 @@ body.previewing aside ul{max-height:none;flex:1 1 0}
 #pickerSearch{flex:1;min-width:120px;padding:4px 8px;color:#fff;background:#000;border:2px solid #a0a0a0;font:inherit}
 #pickerList{flex:1;min-height:0;overflow:auto}
 #pickerList h3{margin:8px 0 4px;font-weight:400;font-size:16px}
+#apercu .view{flex:1;min-height:0;display:flex;gap:8px}
+#checklist{flex:2;min-width:0;min-height:0;overflow:auto;padding-right:4px}
+#checklist h3{display:flex;justify-content:space-between;margin:10px 0 4px;font-weight:400;font-size:16px}
+#checklist h3:first-child{margin-top:0}
+#checklist h3 small{font-size:14px}
+.choice.missing{background:none;border:2px dashed var(--slot-lo)}
+.choice.missing .icon{filter:grayscale(1);opacity:.35}
+.choice.missing:hover{background:var(--hover)}
+.choice.missing:hover .icon{filter:none;opacity:1}
+@media(max-width:1000px){#apercu .view{flex-direction:column}}
 .choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:2px}
 .choice{aspect-ratio:1;padding:4px;background:var(--slot);border:2px solid;border-color:var(--slot-lo) var(--slot-hi) var(--slot-hi) var(--slot-lo);cursor:pointer}
 .choice:hover{background:var(--hover)}
 .choice .icon{width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
 .hint{margin:0;font-size:13px}
 .hud .card.piece canvas{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;display:block}
-@media(max-width:800px){#hud{left:3%}#holding{display:none}.hint{display:none}}
+@media(max-width:800px){#holding{display:none}.hint{display:none}}
 @media(max-width:800px){#apercu{padding:6px}#apercu .tools{gap:4px;font-size:13px}#apercu select{max-width:92px;font-size:13px}#apercu .tools .mc{min-height:30px;padding:2px 7px;font-size:13px}}

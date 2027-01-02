@@ -59,6 +59,7 @@ const COLORS = [['Rouge', '#d32f2f'], ['Orange', '#ef8a17'], ['Jaune', '#f2d33c'
                 ['Cyan', '#26c6da'], ['Bleu', '#2f5fd0'], ['Violet', '#8e44ad'], ['Rose', '#f06ec0'],
                 ['Marron', '#7a4a21'], ['Blanc', '#f4f4f4'], ['Gris', '#8a8a8a'], ['Noir', '#161616']];
 let color = -1;   // -1 : toutes les couleurs
+let only = null;   // les clés montrées seules, quand on vient de l'aperçu du pack
 const hasColor = item => color < 0 || !!(item.color & (1 << color));
 const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike', 'Slime Pad'];   // objets 3D posés seuls
 const MAIN = ['Armures', 'Outils', 'PvP', 'Pillage', 'Sticks', ...PROPS, GLINT, 'Interface'];
@@ -535,7 +536,7 @@ async function render() {
   const q = $('q').value.trim().toLowerCase();
   const filter = $('pack').value;
   const { unlocked } = paladium();
-  const shownKey = [cat, q, filter, $('novanilla').checked, color].join('\n');
+  const shownKey = [cat, q, filter, $('novanilla').checked, color, only && [...only]].join('\n');
   if (shownKey !== firstFor) { firstFor = shownKey; first = suggested(); }
   // Une armure est de la couleur cherchée si son modèle l'est (ses pièces, sinon) : on la montre alors en entier
   const colorSets = new Set();
@@ -555,7 +556,7 @@ async function render() {
   for (const i of items) {
     if (removed(i) || (i.cat === GLINT && !unlocked)) continue;
     if (cat && i.group !== cat) continue;
-    if (q && !`${i.name} ${i.set || ''} ${i.cat} ${i.group}`.toLowerCase().includes(q)) continue;
+    if (only ? !only.has(i.key) : q && !`${i.name} ${i.set || ''} ${i.cat} ${i.group}`.toLowerCase().includes(q)) continue;
     for (const pack of i.owners) {
       if (filter && pack !== filter) continue;
       if (color >= 0 && i.cat !== GLINT && (i.cat === 'Armures' ? !colorSets.has(pack + '\n' + i.set) : !hasColor(i))) continue;
@@ -975,7 +976,7 @@ function setupInfos() {
 }
 
 // ---------- onglet Aperçu ----------
-let apercu = null, previewing = false, effective = [], refreshing = 0;
+let apercu = null, apercuLoad = null, previewing = null, effective = [], refreshing = 0;
 const manifests = new Map();   // numéro de pack -> ses fichiers
 function manifest(n) {
   if (!manifests.has(n)) manifests.set(n, get(`data/p/${n}.json`, 'json').catch(e => { manifests.delete(n); throw e; }));
@@ -1041,7 +1042,27 @@ const previewApi = {
   },
   animated: () => $('animate').checked,
   isChosen: item => picked(item),
+  sample: item => view(item, item.owners[0]),
+  // Le catalogue, sur l'item ou le bloc demandé dans l'aperçu
+  find({ cat: wanted, name, keys }) {
+    const tab = [...$('tabs').children].find(t => t.dataset.cat === (MERGE[wanted] || wanted));
+    if (!tab) return;
+    $('pack').value = '';
+    color = -1;
+    renderColors();
+    $('q').value = name;
+    only = new Set(keys);
+    openTab(tab);
+  },
 };
+
+function openTab(tab) {
+  cat = tab.dataset.cat; page = 0; firstFor = null;
+  $('title').textContent = cat || 'Tout';
+  for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === tab);
+  showPreview(false);
+  render();
+}
 
 // Le pack a changé : l'aperçu le relit (une seule fois si plusieurs changements se suivent)
 function refreshPreview() {
@@ -1050,14 +1071,16 @@ function refreshPreview() {
   refreshing = setTimeout(() => apercu.refresh(), 100);
 }
 
-async function showPreview(on) {
-  previewing = on;
-  document.body.classList.toggle('previewing', on);
-  $('apercu').hidden = !on;
-  if (!on) return apercu?.close();
+// mode : 'game' (1ère personne), 'show' (aperçu du pack) ou rien (catalogue)
+async function showPreview(mode) {
+  previewing = mode;
+  document.body.classList.toggle('previewing', !!mode);
+  $('apercu').hidden = !mode;
+  if (!mode) return apercu?.close();
   try {
-    apercu ||= (await import('./preview.js')).createPreview(previewApi);
-    if (previewing) apercu.open();
+    apercuLoad ||= import('./preview.js').then(m => m.createPreview(previewApi));
+    apercu = await apercuLoad;
+    if (previewing) apercu.open(previewing);
   } catch (e) {
     console.warn(e);
     $('loading').textContent = 'Aperçu indisponible sur ce navigateur.';
@@ -1085,23 +1108,23 @@ function renderTabs() {
       ...(MAIN.includes(name) ? [el('span', {}, name)] : name in TAB_ICONS || icon ? [] : [name.slice(0, 2)]));
     tab.setAttribute('aria-label', name || 'Tout');
     tab.setAttribute('aria-pressed', name === cat);
+    tab.dataset.cat = name;
     tab.onclick = () => {
       if (tab.classList.contains('locked')) return void ($('status').textContent = 'Choisis d\'abord une armure ou une épée en paladium.');
-      cat = name; page = 0; firstFor = null;
-      $('title').textContent = name || 'Tout';
-      for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === tab);
-      showPreview(false);
-      render();
+      if (only) { only = null; $('q').value = ''; }
+      openTab(tab);
     };
     return tab;
   }));
-  const look = el('button', { className: 'preview-tab', title: 'Aperçu' }, el('span', {}, 'Aperçu'));
-  look.setAttribute('aria-pressed', previewing);
-  look.onclick = () => {
-    for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === look);
-    showPreview(true);
-  };
-  $('tabs').append(look);
+  for (const [mode, label] of [['game', '1ère personne'], ['show', 'Aperçu du pack']]) {
+    const look = el('button', { className: 'preview-tab', title: label }, el('span', {}, label));
+    look.setAttribute('aria-pressed', previewing === mode);
+    look.onclick = () => {
+      for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === look);
+      showPreview(mode);
+    };
+    $('tabs').append(look);
+  }
 }
 
 Promise.all([
@@ -1118,7 +1141,7 @@ Promise.all([
   updateLock();
   options($('pack'), 'Tous les packs', index.packs);
   options($('base'), 'Aucun', index.packs);
-  for (const id of ['q', 'pack']) $(id).oninput = () => { page = 0; render(); };
+  for (const id of ['q', 'pack']) $(id).oninput = () => { if (id === 'q') only = null; page = 0; render(); };
   $('base').onchange = () => { save(); renderChosen(); };
   $('novanilla').onchange = () => { page = 0; render(); refreshPreview(); };
   $('add').onclick = () => toggle(viewed);

@@ -29,17 +29,6 @@ function pixels(canvas) {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
-// Le sol des deux scènes a la couleur des cases des groupes, et suit le thème clair ou sombre
-const floorMaterial = new THREE.MeshBasicMaterial();
-const paintFloor = () => floorMaterial.color.set(getComputedStyle(document.documentElement).getPropertyValue('--slot').trim());
-paintFloor();
-new MutationObserver(paintFloor).observe(document.documentElement, { attributeFilter: ['data-theme'] });
-const ground = size => {
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), floorMaterial);
-  mesh.rotation.x = -Math.PI / 2;
-  return mesh;
-};
-
 // ---------- l'objet tenu en main ----------
 // Comme le jeu : l'image 2D a une épaisseur d'un seizième, avec une tranche au bord de chaque pixel visible
 function extrude(canvas) {
@@ -88,7 +77,8 @@ async function heldObject(item, url, icon) {
     const built = await build(item, url);
     const turned = new THREE.Group(), tilted = new THREE.Group();
     turned.add(built.object);
-    turned.rotation.y = Math.PI / 2;
+    // le marteau ancien a sa grosse face du côté opposé aux épées : on le retourne pour qu'elle frappe vers l'avant
+    turned.rotation.y = item.cat === 'Marteau Ancient' ? -Math.PI / 2 : Math.PI / 2;
     tilted.add(turned);
     tilted.rotation.z = rad(45);
     const bounds = new THREE.Box3().setFromObject(turned, true);
@@ -182,12 +172,17 @@ function tile(sheet, index) {   // la feuille fait 16 x 16 cases
 }
 
 // ---------- la vitrine ----------
-const ZONES = [   // les rangées vont du fond vers l'avant
-  [['Armures', 'Armures'], ['Machines', 'Machines']],
-  [['Obsidienne', 'Obsidiennes'], ['Coffres', 'Coffres']],
-  [['Minerais', 'Minerais'], ['Enclume', 'Enclumes'], ['Spike', 'Spikes']],
-  [['Slime Pad', 'Slime Pads'], ['Liquides', 'Liquides'], ['Pillage', 'Pillage'], ['Autres', 'Autres blocs']],
+const ZONES = [   // par ordre d'importance : du fond vers l'avant, et de gauche à droite
+  ['Armures', 'Armures'], ['Obsidienne', 'Obsidiennes'], ['Enclume', 'Enclumes'], ['Spike', 'Spikes'],
+  ['Liquides', 'Liquides'], ['Machines', 'Machines'], ['Coffres', 'Coffres'], ['Pillage', 'Pillage'],
+  ['Minerais', 'Minerais'], ['Slime Pad', 'Slime Pads'], ['Autres', 'Autres blocs'],
 ];
+// La liste à côté de la vitrine suit le même ordre, puis viennent les objets
+const CATS = [['Armures', 'Armures'], ['Obsidienne', 'Obsidiennes'], ['Enclume', 'Enclumes'], ['Spike', 'Spikes'],
+  ['Liquides', 'Liquides'], ['Machines', 'Machines'], ['Coffres', 'Coffres'], ['Pillage', 'Pillage'],
+  ['Minerais', 'Minerais'], ['Slime Pad', 'Slime Pads'], ['Blocs', 'Autres blocs']];
+const NOT_ITEMS = ['Interface', 'Enchanted item glint'];
+const SEEN = 3;   // un type absent du pack n'est signalé que s'il est dans au moins trois packs
 const MODDED = /^assets\/(palamod\/textures\/blocks|palaspawner\/textures\/blocks|jobs\/textures\/blocks|guardiangolem\/textures\/blocks)\/(?!fluids\/|spike\/|ancient_hammer\/)/i;
 const stem = path => path.split('/').pop().replace(/\.png$/i, '');
 
@@ -226,22 +221,47 @@ function showcaseEntries(list, everything) {
     if (zone && !entries.has(item.key)) entries.set(item.key, { zone, name: label(item), item });
   }
   for (const group of looseBlocks(list)) entries.set(group.key, group);
+  const keysOf = group => Object.values(group.faces).map(([item]) => item.key);
   // les types absents du pack : ceux qu'on voit dans au moins trois packs du site
   const known = new Map();
   for (const item of everything) {
     const zone = zoneOf(item);
     if (!zone) continue;
-    if (!known.has(item.key)) known.set(item.key, { zone, name: label(item), owners: new Set() });
+    if (!known.has(item.key)) known.set(item.key, { zone, name: label(item), cat: item.cat, keys: new Set([item.key]), owners: new Set() });
     for (const pack of item.owners) known.get(item.key).owners.add(pack);
   }
   for (const group of looseBlocks(everything)) {
-    if (!known.has(group.key)) known.set(group.key, { zone: group.zone, name: group.name, owners: new Set() });
+    if (!known.has(group.key)) known.set(group.key, { zone: group.zone, name: group.name, cat: 'Blocs', keys: new Set(), owners: new Set() });
+    for (const key of keysOf(group)) known.get(group.key).keys.add(key);
     for (const [item] of Object.values(group.faces)) for (const pack of item.owners) known.get(group.key).owners.add(pack);
   }
-  for (const [key, { zone, name, owners }] of known) {
-    if (!entries.has(key) && owners.size >= 3) entries.set(key, { zone, name, missing: true });
+  for (const [key, { zone, name, cat, keys, owners }] of known) {
+    if (!entries.has(key) && owners.size >= SEEN) entries.set(key, { zone, name, missing: true, find: { cat, name, keys: [...keys] } });
   }
   return [...entries.values()].sort((a, b) => !!a.missing - !!b.missing || a.name.localeCompare(b.name, 'fr', { numeric: true }));
+}
+
+// Chaque item et bloc du site, avec la texture du pack quand il y en a une
+function checklist(list, everything) {
+  const chosen = new Map();
+  for (const item of list) if (!chosen.has(item.key)) chosen.set(item.key, item);
+  // un même fichier peut être rangé sous deux catégories : il compte comme présent dans les deux
+  const stamps = new Set(list.flatMap(i => i.files.map(f => f.toLowerCase() + '|' + i.h[f])));
+  const types = new Map();
+  for (const item of everything) {
+    if (NOT_ITEMS.includes(item.cat)) continue;
+    let type = types.get(item.key);
+    if (!type) types.set(item.key, type = { common: item, owned: null, owners: new Set() });
+    else if (item.owners.length > type.common.owners.length) type.common = item;
+    if (!type.owned && item.files.every(f => stamps.has(f.toLowerCase() + '|' + item.h[f]))) type.owned = item;
+    for (const pack of item.owners) type.owners.add(pack);
+  }
+  const entries = [];
+  for (const [key, { common, owned, owners }] of types) {
+    const item = chosen.get(key) || owned;
+    if (item || owners.size >= SEEN) entries.push({ key, cat: common.cat, item: item || common, missing: !item });
+  }
+  return entries;
 }
 
 // Une armure par ensemble et par niveau, le modèle 3D de préférence
@@ -349,14 +369,12 @@ export function createPreview(api) {
   renderer.autoClear = false;
   stage.prepend(renderer.domElement);
 
-  // Scène « en jeu »
+  // Scène « 1ère personne »
   const game = new THREE.Scene();
-  game.background = new THREE.Color(0x7fb2ff);
-  game.fog = new THREE.Fog(0x7fb2ff, 12, 38);
-  game.add(ground(80));
+  game.background = new THREE.Color();
   const eyes = new THREE.PerspectiveCamera(70, 1, 0.05, 100);
   eyes.position.set(0, 1.62, 0);
-  eyes.lookAt(0, 1.2, -2.6);
+  eyes.lookAt(0, 1.05, -2.6);   // le mannequin un peu haut, au-dessus de la barre d'accès rapide
   const dummy = new THREE.Group();
   dummy.position.set(0, 0, -2.6);
   dummy.rotation.y = Math.PI;
@@ -368,12 +386,17 @@ export function createPreview(api) {
   hand.matrixAutoUpdate = false;
   handScene.add(hand);
 
-  // Scène « vitrine »
+  // Scène « aperçu du pack »
   const show = new THREE.Scene();
-  show.background = new THREE.Color(0x8cc8ff);
-  const floor = ground(400);
-  floor.position.y = -0.31;
-  show.add(floor);
+  show.background = new THREE.Color();
+  // pas de ciel : un fond uni, de la couleur des cases des groupes, qui suit le thème
+  const paint = () => {
+    const color = getComputedStyle(document.documentElement).getPropertyValue('--slot').trim();
+    game.background.set(color);
+    show.background.set(color);
+  };
+  paint();
+  new MutationObserver(paint).observe(document.documentElement, { attributeFilter: ['data-theme'] });
   const world = new THREE.Group();
   show.add(world);
   const orbitCamera = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
@@ -555,10 +578,8 @@ export function createPreview(api) {
     const select = $('dummyArmor');
     const before = select.value;
     select.replaceChildren(new Option('Aucune', ''), ...models.map(i => new Option(`${i.name} · ${strip(i.pack)}`, idOf(i))));
-    // l'armure du pack par défaut, sauf si on a demandé « Aucune »
-    const kept = before && [...select.options].some(o => o.value === before);
-    const first = models.find(i => i.m === '3d') || models.find(i => i.set === 'paladium') || models[0];
-    select.value = kept ? before : select.dataset.off || !first ? '' : idOf(first);
+    // sans armure tant qu'on n'en a pas choisi une
+    select.value = [...select.options].some(o => o.value === before) ? before : '';
     const wanted = ++dummyTurn;
     const item = models.find(i => idOf(i) === select.value);
     const built = await armorStand(item, url).catch(e => (console.warn(e), armorStand(null, url)));
@@ -567,7 +588,7 @@ export function createPreview(api) {
     dummyBuilt = built;
     dummy.add(built.object);
   }
-  $('dummyArmor').onchange = () => { $('dummyArmor').dataset.off = $('dummyArmor').value ? '' : '1'; dressDummy(); };
+  $('dummyArmor').onchange = dressDummy;
 
   // --- coups ---
   function burst(now, pool, color) {
@@ -630,10 +651,12 @@ export function createPreview(api) {
 
   // --- vitrine ---
   async function buildShowcase() {
+    if (!everything.length) return;   // le pack n'est pas encore lu
     const wantGhosts = $('ghosts').checked;
     const entries = showcaseEntries(list, everything).filter(e => wantGhosts || !e.missing);
     const armors = armorModels(list);
-    const signature = [wantGhosts, ...list.map(i => i.pack + idOf(i))].join('|');
+    const perRow = orbitCamera.aspect < 0.95 ? 2 : 3;   // une scène étroite : moins de groupes côte à côte
+    const signature = [perRow, wantGhosts, ...list.map(i => i.pack + idOf(i))].join('|');
     if (signature === showSignature) return;
     showSignature = signature;
     const wanted = ++showTurn;
@@ -659,44 +682,40 @@ export function createPreview(api) {
     $('loading').textContent = total ? '' : 'Le pack ne contient encore aucun bloc ni armure.';
     world.clear();
     showUpdates = [];
-    const rows = [];
-    for (const row of ZONES) {
-      const zones = [];
-      for (const [zone, title] of row) {
-        const content = built.filter(b => b.zone === zone);
-        if (!content.length) continue;
-        const holder = new THREE.Group();
-        const objects = content.map(entry => {
-          const wrap = new THREE.Group(), inner = new THREE.Group();
-          inner.add(entry.object);
-          inner.scale.setScalar((zone === 'Armures' ? 0.9 : 1) / 16);
-          // les armures et les minerais regardent vers l'avant
-          if (zone === 'Armures' || zone === 'Minerais') inner.rotation.y = Math.PI;
-          wrap.add(inner);
-          if (zone === 'Liquides' && !entry.missing) {   // un petit bassin
-            for (const [x, z] of [[1, 0], [0, 1], [1, 1]]) {
-              const copy = inner.clone();
-              copy.position.set(x, 0, z);
-              wrap.add(copy);
-            }
+    const zones = [];
+    for (const [zone, title] of ZONES) {
+      const content = built.filter(b => b.zone === zone);
+      if (!content.length) continue;
+      const holder = new THREE.Group();
+      const objects = content.map(entry => {
+        const wrap = new THREE.Group(), inner = new THREE.Group();
+        inner.add(entry.object);
+        inner.scale.setScalar((zone === 'Armures' ? 0.9 : 1) / 16);
+        // les armures et les minerais regardent vers l'avant
+        if (zone === 'Armures' || zone === 'Minerais') inner.rotation.y = Math.PI;
+        wrap.add(inner);
+        if (zone === 'Liquides' && !entry.missing) {   // un petit bassin
+          for (const [x, z] of [[1, 0], [0, 1], [1, 1]]) {
+            const copy = inner.clone();
+            copy.position.set(x, 0, z);
+            wrap.add(copy);
           }
-          wrap.userData.label = entry.missing ? [entry.name, null] : [entry.name, entry.item?.pack || Object.values(entry.faces)[0][0].pack];
-          showUpdates.push(...entry.updates);
-          return wrap;
-        });
-        const limit = { Armures: 16, Machines: 14, Obsidienne: 13, Coffres: 13, Minerais: 12 }[zone] || 7;
-        const size = arrange(holder, objects, limit);
-        const pad = new THREE.Mesh(new THREE.BoxGeometry(size.w + 1, 0.3, size.d + 1), floorMaterial);
-        pad.position.y = -0.15;
-        holder.add(pad);
-        const height = new THREE.Box3().setFromObject(holder, true).max.y;
-        const label = sign(title);
-        label.position.set(0, height + 0.8, -size.d / 2);
-        holder.add(label);
-        zones.push({ holder, w: Math.max(size.w + 1, 5.5), d: size.d + 1 });
-      }
-      if (zones.length) rows.push(zones);
+        }
+        wrap.userData.label = entry.missing ? [entry.name, null] : [entry.name, entry.item?.pack || Object.values(entry.faces)[0][0].pack];
+        wrap.userData.find = entry.find;
+        showUpdates.push(...entry.updates);
+        return wrap;
+      });
+      const limit = { Armures: 16, Machines: 14, Obsidienne: 13, Coffres: 13, Minerais: 12 }[zone] || 7;
+      const size = arrange(holder, objects, limit);
+      const height = new THREE.Box3().setFromObject(holder, true).max.y;
+      const label = sign(title);
+      label.position.set(0, height + 0.8, -size.d / 2);
+      holder.add(label);
+      zones.push({ holder, w: Math.max(size.w + 1, 5.5), d: size.d + 1 });
     }
+    const rows = [];
+    for (let n = 0; n < zones.length; n += perRow) rows.push(zones.slice(n, n + perRow));
     const SPACE = 1.6;
     const depth = rows.reduce((sum, zones) => sum + Math.max(...zones.map(z => z.d)), SPACE * (rows.length - 1));
     let z = -depth / 2, widest = 6;
@@ -718,13 +737,16 @@ export function createPreview(api) {
   function frameWorld() {
     const box = new THREE.Box3().setFromObject(world, true);
     const size = box.getSize(new THREE.Vector3());
-    const now = `${Math.round(size.x / 3)} ${Math.round(size.z / 3)}`;
+    const now = `${Math.round(size.x / 3)} ${Math.round(size.z / 3)} ${orbitCamera.aspect.toFixed(1)}`;   // ou la forme de l'écran
     if (now === framed) return;
     framed = now;
     const center = box.getCenter(new THREE.Vector3()).setY(0);
     const direction = new THREE.Vector3(0, 0.68, 0.74).normalize();
-    const corners = [box.min.x, box.max.x].flatMap(x => [0, box.max.y * 0.6].flatMap(y =>
-      [box.min.z, box.max.z].map(z => new THREE.Vector3(x, y, z))));
+    // les coins de chaque groupe, pas ceux du tout : la vue serre au plus près
+    const corners = world.children.flatMap(holder => {
+      const b = new THREE.Box3().setFromObject(holder, true);
+      return [b.min.x, b.max.x].flatMap(x => [0, b.max.y * 0.8].flatMap(y => [b.min.z, b.max.z].map(z => new THREE.Vector3(x, y, z))));
+    });
     let distance = 8;
     for (; distance < 200; distance *= 1.04) {
       orbitCamera.position.copy(direction).multiplyScalar(distance).add(center);
@@ -735,22 +757,68 @@ export function createPreview(api) {
     orbit.target.copy(center);
     orbit.update();
   }
-  $('ghosts').onchange = buildShowcase;
+
+  // La liste des items et blocs : une case grisée pour ce qui n'est pas encore dans le pack
+  const seen = new IntersectionObserver(found => {
+    for (const { isIntersecting, target } of found) {
+      if (!isIntersecting) continue;
+      seen.unobserve(target);
+      api.watch(target, target.item);
+    }
+  });
+  function fillChecklist() {
+    if (!everything.length) return;
+    const wantMissing = $('ghosts').checked;
+    const groups = new Map();
+    for (const entry of checklist(list, everything)) {
+      if (!groups.has(entry.cat)) groups.set(entry.cat, []);
+      groups.get(entry.cat).push(entry);
+    }
+    const order = cat => { const n = CATS.findIndex(c => c[0] === cat); return n < 0 ? CATS.length + api.catRank(cat) : n; };
+    const titles = new Map(CATS);
+    const box = $('checklist'), scroll = box.scrollTop;
+    seen.disconnect();
+    const nodes = [];
+    for (const [cat, entries] of [...groups].sort((a, b) => order(a[0]) - order(b[0]))) {
+      const have = entries.filter(e => !e.missing).length;
+      const shown = entries.filter(e => wantMissing || !e.missing)
+        .sort((a, b) => a.missing - b.missing || (cat === 'Armures' ? a.key.localeCompare(b.key) : a.item.name.localeCompare(b.item.name, 'fr', { numeric: true })));
+      if (!shown.length) continue;
+      nodes.push(el('h3', {}, titles.get(cat) || cat, el('small', {}, `${have} / ${entries.length}`)));
+      nodes.push(el('div', { className: 'choices' }, ...shown.map(({ key, item, missing }) => {
+        const canvas = el('canvas', { className: 'icon' });
+        canvas.item = missing ? api.sample(item) : item;
+        const text = missing ? `${item.name} : pas encore dans le pack` : `${item.name} (${strip(item.pack)})`;
+        const button = el('button', { className: missing ? 'choice missing' : 'choice', title: text,
+          onclick: () => api.find({ cat, name: item.name, keys: [key] }) }, canvas);
+        button.setAttribute('aria-label', text);
+        seen.observe(canvas);
+        return button;
+      })));
+    }
+    box.replaceChildren(...(nodes.length ? nodes : [el('p', {}, 'Le pack ne contient encore rien.')]));
+    box.scrollTop = scroll;
+  }
+  $('ghosts').onchange = () => { buildShowcase(); fillChecklist(); };
 
   // nom du bloc sous la souris
   const ray = new THREE.Raycaster(), pointer = new THREE.Vector2();
-  function hover(event) {
-    const tip = $('hover');
+  function under(event) {
     const bounds = renderer.domElement.getBoundingClientRect();
     pointer.set((event.clientX - bounds.left) / bounds.width * 2 - 1, 1 - (event.clientY - bounds.top) / bounds.height * 2);
     ray.setFromCamera(pointer, orbitCamera);
-    const found = ray.intersectObject(world, true).find(h => h.object.isMesh);
-    let node = found?.object;
+    let node = ray.intersectObject(world, true).find(h => h.object.isMesh)?.object;
     while (node && !node.userData.label) node = node.parent;
+    return node;
+  }
+  function hover(event) {
+    const tip = $('hover');
+    const node = under(event);
     tip.hidden = !node;
+    renderer.domElement.style.cursor = node?.userData.find ? 'pointer' : '';
     if (!node) return;
     const [name, pack] = node.userData.label;
-    tip.replaceChildren(name, el('small', {}, pack ? formatted(pack) : 'pas encore dans le pack'));
+    tip.replaceChildren(name, el('small', {}, pack ? formatted(pack) : 'pas encore dans le pack : clique pour la choisir'));
     const frame = stage.getBoundingClientRect();
     tip.style.left = `${Math.min(event.clientX - frame.left + 12, frame.width - tip.offsetWidth - 4)}px`;
     tip.style.top = `${Math.max(4, event.clientY - frame.top - tip.offsetHeight - 8)}px`;
@@ -761,7 +829,18 @@ export function createPreview(api) {
     if (mode === 'game' && e.button === 0) { e.preventDefault(); hit(); }
   });
   renderer.domElement.addEventListener('pointermove', e => { if (mode === 'show') hover(e); });
-  renderer.domElement.addEventListener('pointerdown', e => { if (mode === 'show') hover(e); });
+  // un clic (sans faire tourner la vue) sur un bloc manquant ouvre le catalogue sur ce bloc
+  let pressed = null;
+  renderer.domElement.addEventListener('pointerdown', e => {
+    if (mode !== 'show') return;
+    hover(e);
+    pressed = e.button === 0 ? [e.clientX, e.clientY] : null;
+  });
+  renderer.domElement.addEventListener('pointerup', e => {
+    if (mode !== 'show' || !pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 6) return;
+    const wanted = under(e)?.userData.find;
+    if (wanted) { $('hover').hidden = true; api.find(wanted); }
+  });
   renderer.domElement.addEventListener('pointerleave', () => { $('hover').hidden = true; });
   stage.addEventListener('wheel', e => {
     if (mode !== 'game' || !$('picker').hidden) return;
@@ -780,18 +859,15 @@ export function createPreview(api) {
   function setMode(next) {
     mode = next;
     stage.dataset.mode = mode;
-    $('modeGame').setAttribute('aria-pressed', mode === 'game');
-    $('modeShow').setAttribute('aria-pressed', mode === 'show');
+    renderer.domElement.style.cursor = '';
     for (const node of document.querySelectorAll('[data-for]')) node.hidden = node.dataset.for !== mode;
     orbit.enabled = mode === 'show';
     $('hover').hidden = true;
     closePicker();
     resize();
-    if (mode === 'show') buildShowcase();
+    if (mode === 'show') { buildShowcase(); fillChecklist(); }
     else { $('loading').textContent = ''; showSignature = ''; }
   }
-  $('modeGame').onclick = () => setMode('game');
-  $('modeShow').onclick = () => setMode('show');
 
   function resize() {
     const { clientWidth: w, clientHeight: h } = stage;
@@ -802,8 +878,9 @@ export function createPreview(api) {
       camera.updateProjectionMatrix();
     }
     // la taille de l'interface suit celle de l'écran, comme sur la capture : un peu moins de la moitié en largeur
-    const s = Math.max(1, Math.min(4, w * (w < 600 ? 0.94 : 0.44) / 182, h / 170));
+    const s = Math.max(1, Math.min(4, w * (w < 600 ? 0.94 : 0.44) / 182, h / 210));
     stage.style.setProperty('--s', s);
+    if (active && mode === 'show') buildShowcase();
   }
   new ResizeObserver(resize).observe(stage);
 
@@ -876,13 +953,12 @@ export function createPreview(api) {
     dressDummy();
     drawCrosshair();
     loadParticles();
-    if (mode === 'show') buildShowcase();
+    if (mode === 'show') { buildShowcase(); fillChecklist(); }
   }
 
-  function open() {
+  function open(wanted) {
     active = true;
-    resize();
-    setMode(mode);
+    setMode(wanted);
     renderer.setAnimationLoop(frame);
     refresh();
   }
