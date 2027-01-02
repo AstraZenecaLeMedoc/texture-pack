@@ -1,5 +1,5 @@
 // Codes de formatage Minecraft (§a, §l, §r...) pour les noms de packs
-const COLORS = ['000000', '0000aa', '00aa00', '00aaaa', 'aa0000', 'aa00aa', 'ffaa00', 'aaaaaa',
+export const CODES = ['000000', '0000aa', '00aa00', '00aaaa', 'aa0000', 'aa00aa', 'ffaa00', 'aaaaaa',
                 '555555', '5555ff', '55ff55', '55ffff', 'ff5555', 'ff55ff', 'ffff55', 'ffffff'];
 
 export const strip = text => text.replace(/§./g, '');
@@ -18,7 +18,7 @@ export function formatted(text) {
       const span = document.createElement('span');
       span.textContent = chunk;
       if (style.color !== undefined) {
-        const hex = COLORS[style.color];
+        const hex = CODES[style.color];
         span.style.color = '#' + hex;
         const shadow = [0, 2, 4].map(n => parseInt(hex.slice(n, n + 2), 16) >> 2).join(' ');
         span.style.textShadow = `2px 2px rgb(${shadow})`;

@@ -7,7 +7,7 @@ import hashlib, itertools, json, re, shutil, sys, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import filtre
+import couleurs, filtre
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKS = ROOT / "packs"
@@ -472,6 +472,9 @@ for n, (h, source) in enumerate(wanted.items(), 1):
 for old in STORE.glob("[0-9a-f][0-9a-f]/*"):   # ce qui n'est plus utilisé
     if old.name not in wanted: old.unlink()
 
+# ---------- couleurs ----------
+colored = couleurs.colorer(list(shared.values()), wanted, progress)
+
 # ---------- catalogue ----------
 def write(path, value):
     text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -489,7 +492,7 @@ for n, entry in enumerate(sorted(shared.values(), key=lambda e: e["p"][0])):
 # icônes des onglets : quelques textures 2D, pour ne pas charger les catégories au démarrage
 PREFER = [r"paladiumCore|_backpack", r"paladium_pickaxe|_pickaxe", r"paladium_sword|_sword", r"StickOfGod|Stick$",
           r"^dynamite$", r"slime_green"]
-index = {"packs": names, "cats": {}, "icons": []}
+index = {"packs": names, "cats": {}, "icons": [], "colors": colored}
 size, biggest = 0, 0
 for n, (cat, entries) in enumerate(sorted(by_cat.items())):
     written = write(DATA / f"c{n}.json", entries)

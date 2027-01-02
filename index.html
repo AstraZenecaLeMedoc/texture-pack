@@ -13,6 +13,10 @@
   <input id="q" type="search" placeholder="Rechercher une texture..." aria-label="Rechercher">
   <div class="filters">
     <select id="pack" class="mc" aria-label="Pack"></select>
+    <div class="picker">
+      <button class="mc" id="color" aria-expanded="false" aria-controls="colors" hidden>Couleur</button>
+      <div id="colors" role="group" aria-label="Couleur" hidden></div>
+    </div>
     <label class="mc check"><input type="checkbox" id="animate" checked> Animations</label>
     <label class="mc check"><input type="checkbox" id="novanilla"> Sans vanilla</label>
     <button class="mc" id="theme">Thème sombre</button>
@@ -42,6 +46,20 @@
   <p id="note" role="status" hidden></p>
   <label>Pack de base (facultatif)<select id="base"></select></label>
   <ul id="chosen"></ul>
+  <details id="custom">
+    <summary>Nom, description et image</summary>
+    <label>Nom du pack<input id="packName" placeholder="MonPack" maxlength="80" autocomplete="off"></label>
+    <label>Description<textarea id="packDesc" rows="2" maxlength="160" placeholder="Mon pack personnalisé"></textarea></label>
+    <div id="codes" role="group" aria-label="Couleurs et styles du texte"></div>
+    <div class="actions">
+      <label class="mc file">Choisir une image<input id="iconFile" type="file" accept="image/*"></label>
+      <button type="button" class="mc" id="iconRemove" hidden>Retirer</button>
+    </div>
+    <div id="preview" aria-label="Aperçu dans le jeu">
+      <img id="previewIcon" alt="" hidden>
+      <div><div id="previewName"></div><div id="previewDesc"></div></div>
+    </div>
+  </details>
   <div class="actions">
     <button id="share" class="mc" disabled>Copier le lien</button>
     <button id="clear" class="mc" disabled>Vider</button>

@@ -1,4 +1,4 @@
-import { formatted, strip } from './format.js';
+import { CODES, formatted, strip } from './format.js';
 import { PACKS_URL } from './config.js';
 
 const $ = id => document.getElementById(id);
@@ -54,6 +54,12 @@ const ORDER = ['Pioches', 'Haches', 'Pelles', 'Hammers', 'Fastswords', 'Broadswo
                'Boule de neige'];
 const rank = i => (ORDER.indexOf(i.cat) + 1) || ORDER.length + 1;
 const GLINT = 'Enchanted item glint';
+// Recherche par couleur : même ordre que tools/couleurs.py (le numéro est le bit de item.color)
+const COLORS = [['Rouge', '#d32f2f'], ['Orange', '#ef8a17'], ['Jaune', '#f2d33c'], ['Vert', '#43a047'],
+                ['Cyan', '#26c6da'], ['Bleu', '#2f5fd0'], ['Violet', '#8e44ad'], ['Rose', '#f06ec0'],
+                ['Marron', '#7a4a21'], ['Blanc', '#f4f4f4'], ['Gris', '#8a8a8a'], ['Noir', '#161616']];
+let color = -1;   // -1 : toutes les couleurs
+const hasColor = item => color < 0 || !!(item.color & (1 << color));
 const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike', 'Slime Pad'];   // objets 3D posés seuls
 const MAIN = ['Armures', 'Outils', 'PvP', 'Pillage', 'Sticks', ...PROPS, GLINT, 'Interface'];
 const SLOTS = ['helmet', 'chestplate', 'leggings', 'boots'];
@@ -512,8 +518,21 @@ async function render() {
   const q = $('q').value.trim().toLowerCase();
   const filter = $('pack').value;
   const { unlocked } = paladium();
-  const shownKey = [cat, q, filter, $('novanilla').checked].join('\n');
+  const shownKey = [cat, q, filter, $('novanilla').checked, color].join('\n');
   if (shownKey !== firstFor) { firstFor = shownKey; first = suggested(); }
+  // Une armure est de la couleur cherchée si son modèle l'est (ses pièces, sinon) : on la montre alors en entier
+  const colorSets = new Set();
+  if (color >= 0) {
+    const armors = items.filter(i => i.cat === 'Armures' && !removed(i));
+    const modelled = new Set(armors.filter(isArmor).flatMap(i => i.owners.map(p => p + '\n' + i.set)));
+    for (const i of armors) {
+      if (!hasColor(i)) continue;
+      for (const pack of i.owners) {
+        const key = pack + '\n' + i.set;
+        if (isArmor(i) || !modelled.has(key)) colorSets.add(key);
+      }
+    }
+  }
   const byPack = new Map();   // chaque pack montre tout ce qu'il contient, même ce qu'un autre a aussi
   let total = 0;
   for (const i of items) {
@@ -522,6 +541,7 @@ async function render() {
     if (q && !`${i.name} ${i.set || ''} ${i.cat} ${i.group}`.toLowerCase().includes(q)) continue;
     for (const pack of i.owners) {
       if (filter && pack !== filter) continue;
+      if (color >= 0 && i.cat !== GLINT && (i.cat === 'Armures' ? !colorSets.has(pack + '\n' + i.set) : !hasColor(i))) continue;
       if (!byPack.has(pack)) byPack.set(pack, []);
       byPack.get(pack).push(i);
       total++;
@@ -547,6 +567,7 @@ async function render() {
     if (cat !== 'Interface') list.sort((a, b) => isBig(b) - isBig(a));   // les cases 2 x 2 en tête de chaque pack
     return { pack, all, list };
   }).sort((a, b) => index.packs.indexOf(a.pack) - index.packs.indexOf(b.pack));
+  if (color >= 0) groups.sort((a, b) => b.all.length - a.all.length);   // les packs les plus fournis d'abord
   groups.sort((a, b) => (first.get(b.pack) || 0) - (first.get(a.pack) || 0));
   const isHud = cat === 'Interface';
   const pages = isHud ? paginateHud(groups) : paginate(groups);
@@ -804,13 +825,18 @@ async function download() {
       [...c.files, ...(c.also || [])].forEach(f => put(f, c.h[f]));
     }
     const zip = new JSZip();
-    zip.file('pack.mcmeta', JSON.stringify({ pack: { pack_format: 1, description: 'Mon pack personnalisé' } }, null, 2));
+    // accents et § écrits en \uXXXX : lus pareil quel que soit l'encodage supposé par le jeu
+    const mcmeta = JSON.stringify({ pack: { pack_format: 1, description: description() } }, null, 2)
+      .replace(/[\u0080-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    zip.file('pack.mcmeta', mcmeta);
+    if (icon) files.delete('pack.png');   // sinon, on garde celle du pack de base
     const list = [...files.values()];
     for (let n = 0; n < list.length; n += 20) {
       await Promise.all(list.slice(n, n + 20).map(async ([path, hash]) => zip.file(path, await get(hashUrl(hash)))));
       button.textContent = `Préparation… ${Math.min(n + 20, list.length)}/${list.length}`;
     }
-    const a = el('a', { href: URL.createObjectURL(await zip.generateAsync({ type: 'blob' })), download: 'MonPack.zip' });
+    if (icon) zip.file('pack.png', icon.split(',')[1], { base64: true });
+    const a = el('a', { href: URL.createObjectURL(await zip.generateAsync({ type: 'blob' })), download: fileName() + '.zip' });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   } catch (e) {
@@ -822,6 +848,111 @@ async function download() {
 
 function options(select, label, values) {
   select.replaceChildren(new Option(label, ''), ...values.map(v => new Option(strip(v), v)));
+}
+
+// Bouton « Couleur » : une case par couleur
+function renderColors() {
+  const swatch = (label, hex, n) => {
+    const button = el('button', { className: 'swatch', title: label, onclick: () => {
+      color = n; page = 0;
+      renderColors(); render();
+      $('colors').hidden = true;
+      $('color').setAttribute('aria-expanded', false);
+    } });
+    if (hex) button.style.background = hex;
+    else button.textContent = 'Toutes';
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-pressed', n === color);
+    return button;
+  };
+  $('colors').replaceChildren(swatch('Toutes les couleurs', null, -1), ...COLORS.map(([label, hex], n) => swatch(label, hex, n)));
+  const dot = el('span', { className: 'dot' });
+  if (color >= 0) dot.style.background = COLORS[color][1];
+  $('color').replaceChildren(color < 0 ? 'Couleur' : COLORS[color][0], dot);
+}
+
+// ---------- nom, description et image du pack téléchargé ----------
+const INFOS = 'texturepack-infos';
+const DEFAULT_NAME = 'MonPack', DEFAULT_DESC = 'Mon pack personnalisé';
+let icon = null, field = null;   // image choisie (data:), dernier champ de texte utilisé
+
+function saveInfos() {
+  try { localStorage.setItem(INFOS, JSON.stringify({ name: $('packName').value, desc: $('packDesc').value, icon })); } catch {}
+}
+// Un nom de fichier accepté par Windows ; les codes § restent
+function fileName() {
+  const name = $('packName').value.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim().replace(/[. ]+$/, '');
+  return strip(name).trim() ? name : DEFAULT_NAME;
+}
+const description = () => $('packDesc').value.trim() ? $('packDesc').value : DEFAULT_DESC;
+
+// Comme dans la liste des packs de ressources du jeu
+function preview() {
+  $('previewName').replaceChildren(formatted(fileName() + '.zip'));
+  $('previewDesc').replaceChildren(formatted(description()));
+  $('previewIcon').hidden = !icon;
+  if (icon) $('previewIcon').src = icon;
+  $('iconRemove').hidden = !icon;
+}
+
+function insertCode(code) {
+  const input = field || $('packDesc');
+  input.setRangeText('§' + code, input.selectionStart, input.selectionEnd, 'end');
+  input.focus();
+  saveInfos(); preview();
+}
+
+// Image recadrée en carré, en 128 x 128
+async function readIcon(file) {
+  const src = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(src);
+    const side = Math.min(img.width, img.height);
+    const canvas = el('canvas', { width: 128, height: 128 });
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = side >= 128;   // le pixel art agrandi reste net
+    ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128);
+    icon = canvas.toDataURL('image/png');
+    note('');
+  } catch {
+    note("Cette image n'a pas pu être lue.");
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+  saveInfos(); preview();
+}
+
+function setupInfos() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INFOS)) || {};
+    $('packName').value = saved.name || '';
+    $('packDesc').value = saved.desc || '';
+    icon = saved.icon?.startsWith('data:image/png') ? saved.icon : null;
+  } catch {}
+  for (const id of ['packName', 'packDesc']) {
+    $(id).oninput = () => { saveInfos(); preview(); };
+    $(id).onfocus = () => { field = $(id); };
+  }
+  const button = (label, code, title, hex) => {
+    const node = el('button', { type: 'button', title, onclick: () => insertCode(code) }, label);
+    if (hex) node.style.background = '#' + hex;
+    node.setAttribute('aria-label', title);
+    node.onmousedown = e => e.preventDefault();   // le champ garde son curseur
+    return node;
+  };
+  const names = ['Noir', 'Bleu foncé', 'Vert foncé', 'Cyan foncé', 'Rouge foncé', 'Violet', 'Or', 'Gris',
+                 'Gris foncé', 'Bleu', 'Vert', 'Cyan', 'Rouge', 'Rose', 'Jaune', 'Blanc'];
+  $('codes').replaceChildren(
+    ...CODES.map((hex, n) => button('', n.toString(16), names[n], hex)),
+    ...[['G', 'l', 'Gras'], ['I', 'o', 'Italique'], ['S', 'n', 'Souligné'], ['B', 'm', 'Barré'],
+        ['?', 'k', 'Caractères qui changent'], ['✕', 'r', 'Retour au texte normal']].map(args => button(...args)));
+  $('iconFile').onchange = () => {
+    const file = $('iconFile').files[0];
+    $('iconFile').value = '';   // pour pouvoir reprendre la même image après l'avoir retirée
+    if (file) readIcon(file);
+  };
+  $('iconRemove').onclick = () => { icon = null; saveInfos(); preview(); };
+  preview();
 }
 
 // Onglets de catégories, avec une texture des packs comme icône
@@ -879,6 +1010,16 @@ Promise.all([
     $(id).onclick = () => { page += step; render(); $('tabs').scrollIntoView(); };
   }
   $('dl').onclick = download;
+  setupInfos();
+  $('color').hidden = !data.colors;   // calculées au build : absentes d'un ancien catalogue
+  $('color').onclick = () => {
+    $('colors').hidden = !$('colors').hidden;
+    $('color').setAttribute('aria-expanded', !$('colors').hidden);
+  };
+  renderColors();
+  document.addEventListener('click', e => {
+    if (!e.target.closest('.picker')) { $('colors').hidden = true; $('color').setAttribute('aria-expanded', false); }
+  });
   $('share').onclick = share;
   $('clear').onclick = clearSelection;
   window.onhashchange = () => openSelection(false);
