@@ -3,7 +3,7 @@
   store/  les textures à envoyer sur R2, chaque contenu une seule fois, nommé d'après son empreinte
   data/   le catalogue du site (un fichier par catégorie) et la liste des fichiers de chaque pack
 À lancer sur son PC ; les dossiers de packs/ ne sont jamais modifiés."""
-import hashlib, json, re, shutil, sys, zlib
+import hashlib, itertools, json, re, shutil, sys, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -12,6 +12,9 @@ import filtre
 ROOT = Path(__file__).resolve().parent.parent
 PACKS = ROOT / "packs"
 IGNORE = {"trucs", "__MACOSX", "__pas_col", "Nouveau dossier"}  # dossiers de brouillons
+
+def strip(name):   # sans les codes de couleur, que la console n'affiche pas
+    return re.sub("§.", "", name)
 
 def keep(p):
     return (p.is_file() and not p.name.startswith(".") and p.name != "Thumbs.db"
@@ -393,14 +396,34 @@ for number, pack in enumerate(packs):
 progress("1/3 Lecture des packs", len(packs), len(packs))
 
 # ---------- empreintes ----------
+# Les empreintes sont gardées d'un build à l'autre : on ne relit que les fichiers nouveaux ou modifiés
+# (taille ou dates différentes). Pour tout recalculer, supprimer empreintes.json.
+CACHE = ROOT / "empreintes.json"
+try:
+    cache = json.loads(CACHE.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    cache = {}
 total = sum(map(len, manifests.values()))
-prints, done = {}, 0
+prints, kept, done, computed = {}, {}, 0, 0
 for pack, paths in manifests.items():
     for r in paths:
-        suffix = Path(r).suffix.lower()
-        prints[pack, r] = fingerprint(PACKS / pack / r) + suffix
+        path, key = PACKS / pack / r, f"{pack}/{r}"
+        stat = path.stat()
+        state = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+        old = cache.get(key)
+        if old and old[:3] == state:
+            digest = old[3]
+        else:
+            digest = fingerprint(path)
+            computed += 1
+        kept[key] = [*state, digest]
+        prints[pack, r] = digest + Path(r).suffix.lower()
         done += 1
         if done % 200 == 0 or done == total: progress("2/3 Empreintes", done, total)
+temporary = CACHE.with_suffix(".tmp")   # remplacé d'un coup : un build interrompu ne l'abîme pas
+temporary.write_text(json.dumps(kept, separators=(",", ":")), encoding="utf-8")
+temporary.replace(CACHE)
+print(f"empreintes : {computed} calculées, {total - computed} reprises du build précédent")
 
 # ---------- objets : doublons dans un pack, puis entre les packs ----------
 seen, groups = {}, {}
@@ -488,3 +511,22 @@ bytes_store = sum(f.stat().st_size for f in STORE.glob("??/*"))
 print(f"store : {len(wanted)} fichiers ({bytes_store / 1e9:.2f} Go) pour {total} fichiers dans les packs")
 print(f"data  : {size / 1e6:.1f} Mo (plus grosse catégorie : {biggest / 1e6:.1f} Mo)")
 print(sum(map(len, by_cat.values())), "choix dans le catalogue")
+
+# ---------- packs en double ----------
+# On compare ce que le site publie (chemins et contenus) ; rien n'est supprimé, c'est à toi de choisir
+SIMILAR = 0.95
+contents = {name: {(r.lower(), prints[name, r]) for r in paths} for name, paths in manifests.items() if paths}
+doubles = []
+for (a, first), (b, second) in itertools.combinations(contents.items(), 2):
+    if min(len(first), len(second)) < SIMILAR * max(len(first), len(second)): continue
+    common = len(first & second)
+    ratio = common / (len(first) + len(second) - common)
+    if ratio >= SIMILAR: doubles.append((ratio, a, b, len({r for r, _ in first ^ second})))
+if doubles:
+    print("\nATTENTION, packs en double :")
+    for ratio, a, b, differ in sorted(doubles, reverse=True):
+        label = f"presque identiques ({differ} fichier(s) différent(s))" if differ else "identiques"
+        print(f"  {label} : « {strip(a)} » et « {strip(b)} »")
+    print("Pour en retirer un, supprime son dossier dans packs et relance le build.")
+else:
+    print("Aucun pack en double.")
