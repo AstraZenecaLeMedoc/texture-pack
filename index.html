@@ -20,7 +20,7 @@
     <label class="mc check"><input type="checkbox" id="animate" checked> Animations</label>
     <label class="mc check"><input type="checkbox" id="novanilla"> Sans vanilla</label>
     <button class="mc" id="theme">Thème sombre</button>
-    <button class="mc" id="toggle" aria-controls="side">Masquer mon pack</button>
+    <button class="mc" id="toggle" aria-controls="side">Masquer le pack</button>
   </div>
   </div>
   <nav id="tabs" aria-label="Catégories"></nav>
@@ -33,6 +33,35 @@
       <button id="next" class="mc">Suivant</button>
     </div>
   </section>
+  <section id="apercu" class="panel" hidden>
+    <div class="tools">
+      <button id="modeGame" class="mc">En jeu</button>
+      <button id="modeShow" class="mc">Vitrine</button>
+      <label data-for="game">Viseur<select id="viseur"></select></label>
+      <label data-for="game">Particules<select id="particules"></select></label>
+      <label data-for="game">Mannequin<select id="dummyArmor"></select></label>
+      <label data-for="show" class="mc check"><input type="checkbox" id="ghosts" checked> Blocs manquants</label>
+      <button id="fullscreen" class="mc">Plein écran</button>
+    </div>
+    <div id="stage">
+      <div id="hud" data-for="game"></div>
+      <canvas id="crosshair" data-for="game"></canvas>
+      <p id="holding" data-for="game"></p>
+      <p id="loading" role="status"></p>
+      <div id="hover" hidden></div>
+      <div id="picker" role="dialog" aria-labelledby="pickerTitle" hidden>
+        <div class="tools">
+          <strong id="pickerTitle"></strong>
+          <input id="pickerSearch" type="search" placeholder="Chercher dans le pack..." aria-label="Chercher dans le pack">
+          <button id="pickerEmpty" class="mc">Vider la case</button>
+          <button id="pickerClose" class="mc">Fermer</button>
+        </div>
+        <div id="pickerList"></div>
+      </div>
+    </div>
+    <p class="hint" data-for="game">Clique pour frapper · 1 à 9 ou molette pour changer de case · clique une case pour choisir son objet</p>
+    <p class="hint" data-for="show">Glisse pour tourner · molette pour zoomer · survole un bloc pour voir son nom</p>
+  </section>
 </main>
 <aside id="side">
   <button class="mc" id="close">Fermer</button>
@@ -42,14 +71,14 @@
   <button id="add" class="mc" hidden></button>
   <label id="formLabel" hidden>Forme<select id="form"></select></label>
   <label id="animLabel" hidden>Animation<select id="anim"></select></label>
-  <h2>Mon pack (<span id="count">0</span>)</h2>
+  <h2>Pack (<span id="count">0</span>)</h2>
   <p id="note" role="status" hidden></p>
   <label>Pack de base (facultatif)<select id="base"></select></label>
   <ul id="chosen"></ul>
   <details id="custom">
     <summary>Nom, description et image</summary>
-    <label>Nom du pack<input id="packName" placeholder="MonPack" maxlength="80" autocomplete="off"></label>
-    <label>Description<textarea id="packDesc" rows="2" maxlength="160" placeholder="Mon pack personnalisé"></textarea></label>
+    <label>Nom du pack<input id="packName" placeholder="Pack" maxlength="80" autocomplete="off"></label>
+    <label>Description<textarea id="packDesc" rows="2" maxlength="160" placeholder="Pack personnalisé"></textarea></label>
     <div id="codes" role="group" aria-label="Couleurs et styles du texte"></div>
     <div class="actions">
       <label class="mc file">Choisir une image<input id="iconFile" type="file" accept="image/*"></label>

@@ -90,6 +90,7 @@ const HUD = [
   ...row('heart_empty', 38, [8,9]),
   ...row('food_empty', 38, [0], 101), ...row('food_hunger', 38, [1], 101), ...row('food_full', 38, [2,3,4,5,6,7,8,9], 101),
   ['slot_selected', 1, 52, 20, 23],
+  ['viseur', 120, 6, 18, 18], ['particules', 146, 8, 30, 15],
   ...[1,2,3,4,5,6,7,8].map(n => ['slot', 1 + n * 20, 53.5, 20, 21.5]),
 ];
 let hudScale = 3;
@@ -111,7 +112,7 @@ function setSide(open) {
 }
 function labelToggle() {
   const open = !document.body.classList.contains('closed');
-  $('toggle').textContent = `${open ? 'Masquer' : 'Afficher'} mon pack (${chosen.size})`;
+  $('toggle').textContent = `${open ? 'Masquer' : 'Afficher'} le pack (${chosen.size})`;
 }
 
 function setTheme(dark) {
@@ -239,8 +240,20 @@ async function drawPotion(canvas, item) {
   ctx.drawImage(bottle, 0, 0, bottle.width, bottle.width, 0, 0, S, S);
 }
 
+// Une partie d'une feuille de textures (viseur, particules) ; crop est en fractions de l'image
+async function drawCrop(canvas, item) {
+  const img = await loadImage(url(item.pack, item.preview));
+  const [x, y, w, h] = item.crop.map((v, i) => v * (i % 2 ? img.height : img.width));
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#555';   // le viseur est blanc : il lui faut un fond
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, x, y, w, h, 0, 0, w, h);
+}
+
 // Aperçu, avec animation si la texture a un .mcmeta
 async function draw(canvas, item) {
+  if (item.crop) return drawCrop(canvas, item);
   if (item.cycle) return drawCycle(canvas, item);
   if (item.tint) return drawPotion(canvas, item);
   const img = new Image();
@@ -348,8 +361,12 @@ function hud({ pack, all, part }, star) {
   for (const [name, x, y, w, h] of HUD) {
     const item = byName.get(name);
     if (!item) continue;
-    const node = el('button', { className: 'card piece' }, el('img', { crossOrigin: 'anonymous', src: url(item.pack, item.preview), alt: '' }),
-      el('span', { className: 'tip' }, name));
+    let picture;
+    if (item.crop) {
+      picture = el('canvas', {});
+      drawCrop(picture, item).catch(console.warn);
+    } else picture = el('img', { crossOrigin: 'anonymous', src: url(item.pack, item.preview), alt: '' });
+    const node = el('button', { className: 'card piece' }, picture, el('span', { className: 'tip' }, name));
     node.setAttribute('aria-label', `${name}, ${strip(pack)}`);
     node.item = item;
     node.onclick = () => toggle(item);
@@ -567,7 +584,8 @@ async function render() {
     if (cat !== 'Interface') list.sort((a, b) => isBig(b) - isBig(a));   // les cases 2 x 2 en tête de chaque pack
     return { pack, all, list };
   }).sort((a, b) => index.packs.indexOf(a.pack) - index.packs.indexOf(b.pack));
-  if (color >= 0) groups.sort((a, b) => b.all.length - a.all.length);   // les packs les plus fournis d'abord
+  // les packs les plus fournis d'abord : pour une couleur, et pour l'interface (presque tous n'ont que le viseur)
+  if (color >= 0 || cat === 'Interface') groups.sort((a, b) => b.all.length - a.all.length);
   groups.sort((a, b) => (first.get(b.pack) || 0) - (first.get(a.pack) || 0));
   const isHud = cat === 'Interface';
   const pages = isHud ? paginateHud(groups) : paginate(groups);
@@ -773,7 +791,7 @@ async function share() {
 }
 
 function clearSelection() {
-  if (!confirm('Vider complètement ton pack ?')) return;
+  if (!confirm('Vider complètement le pack ?')) return;
   chosen.clear();
   $('base').value = '';
   note('');
@@ -799,6 +817,7 @@ function renderChosen() {
   labelToggle();
   const empty = !chosen.size && !$('base').value;
   for (const id of ['dl', 'share', 'clear']) $(id).disabled = empty;
+  refreshPreview();
   updateLock();
   const list = [...chosen.values()];
   $('chosen').replaceChildren(...list.slice(0, 100).map(item => {
@@ -873,7 +892,7 @@ function renderColors() {
 
 // ---------- nom, description et image du pack téléchargé ----------
 const INFOS = 'texturepack-infos';
-const DEFAULT_NAME = 'MonPack', DEFAULT_DESC = 'Mon pack personnalisé';
+const DEFAULT_NAME = 'Pack', DEFAULT_DESC = 'Pack personnalisé';
 let icon = null, field = null;   // image choisie (data:), dernier champ de texte utilisé
 
 function saveInfos() {
@@ -955,6 +974,96 @@ function setupInfos() {
   preview();
 }
 
+// ---------- onglet Aperçu ----------
+let apercu = null, previewing = false, effective = [], refreshing = 0;
+const manifests = new Map();   // numéro de pack -> ses fichiers
+function manifest(n) {
+  if (!manifests.has(n)) manifests.set(n, get(`data/p/${n}.json`, 'json').catch(e => { manifests.delete(n); throw e; }));
+  return manifests.get(n);
+}
+// Les fichiers du pack de base, comme au téléchargement
+async function baseFiles() {
+  const n = index.packs.indexOf($('base').value);
+  if (n < 0) return new Map();
+  const { files, vanilla } = await manifest(n);
+  const all = $('novanilla').checked ? files : { ...files, ...vanilla };
+  return new Map(Object.entries(all).map(([path, hash]) => [path.toLowerCase(), hash]));
+}
+
+const previewApi = {
+  url,
+  // Ce que contiendra le pack : les choix, puis ce que le pack de base apporte en plus
+  async effective() {
+    await ensure(Object.keys(index.cats));
+    const base = $('base').value, files = await baseFiles();
+    const inherited = base ? items.filter(i => i.owners.includes(base)
+      && i.files.every(f => files.get(f.toLowerCase()) === i.h[f])).map(i => view(i, base)) : [];
+    const own = [...chosen.values()];
+    const taken = new Set(own.flatMap(c => c.files.map(f => f.toLowerCase())));
+    effective = [...own, ...inherited.filter(i => !chosen.has(i.key) && !i.files.some(f => taken.has(f.toLowerCase())))];
+    return { list: effective, everything: items.filter(i => !removed(i)) };
+  },
+  // L'image d'un objet dans une case : à plat s'il a une icône, sinon son modèle en 3D
+  watch(canvas, item) {
+    const flat = !item.faces && !item.multi && item.cat !== 'Coffres' && !item.stone
+      && !/\/models\/|\/texture\.png$/i.test(item.preview);
+    canvas.item = item;
+    if (flat || item.gem || !viewer) draw(canvas, item).catch(console.warn);
+    else watcher.observe(canvas);
+  },
+  async iconCanvas(item) {
+    const canvas = el('canvas', {});
+    await draw(canvas, item);
+    return canvas;
+  },
+  // Adresse de icons.png (viseur) ou particles.png dans le pack, sinon null
+  async sheet(name) {
+    const item = effective.find(i => i.cat === 'Interface' && i.name === name);
+    if (item) return url(item.pack, item.preview);
+    const path = name === 'viseur' ? 'assets/minecraft/textures/gui/icons.png' : 'assets/minecraft/textures/particle/particles.png';
+    const hash = (await baseFiles().catch(() => new Map())).get(path);
+    return hash ? hashUrl(hash) : null;
+  },
+  sheetChoices(name) {
+    const owners = new Set(items.filter(i => i.cat === 'Interface' && i.name === name).flatMap(i => i.owners));
+    return { packs: index.packs.filter(p => owners.has(p)), current: chosen.get('Interface:' + name)?.pack || '' };
+  },
+  setSheet(name, pack) {
+    const key = 'Interface:' + name;
+    const item = pack && items.find(i => i.key === key && i.owners.includes(pack));
+    if (item) choose([view(item, pack)]);
+    else chosen.delete(key);
+    save(); updateSelection(); renderChosen();
+  },
+  catRank(name) {
+    const group = MERGE[name] || name;
+    return (['PvP', 'Outils', ...MAIN].indexOf(group) + 1 || 99) * 100 + (ORDER.indexOf(name) + 1 || 99);
+  },
+  animated: () => $('animate').checked,
+  isChosen: item => picked(item),
+};
+
+// Le pack a changé : l'aperçu le relit (une seule fois si plusieurs changements se suivent)
+function refreshPreview() {
+  if (!previewing || !apercu) return;
+  clearTimeout(refreshing);
+  refreshing = setTimeout(() => apercu.refresh(), 100);
+}
+
+async function showPreview(on) {
+  previewing = on;
+  document.body.classList.toggle('previewing', on);
+  $('apercu').hidden = !on;
+  if (!on) return apercu?.close();
+  try {
+    apercu ||= (await import('./preview.js')).createPreview(previewApi);
+    if (previewing) apercu.open();
+  } catch (e) {
+    console.warn(e);
+    $('loading').textContent = 'Aperçu indisponible sur ce navigateur.';
+  }
+}
+
 // Onglets de catégories, avec une texture des packs comme icône
 function renderTabs() {
   const present = new Set(Object.entries(index.cats).filter(([, c]) => !removed(c)).map(([name]) => MERGE[name] || name));
@@ -981,10 +1090,18 @@ function renderTabs() {
       cat = name; page = 0; firstFor = null;
       $('title').textContent = name || 'Tout';
       for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === tab);
+      showPreview(false);
       render();
     };
     return tab;
   }));
+  const look = el('button', { className: 'preview-tab', title: 'Aperçu' }, el('span', {}, 'Aperçu'));
+  look.setAttribute('aria-pressed', previewing);
+  look.onclick = () => {
+    for (const t of $('tabs').children) t.setAttribute('aria-pressed', t === look);
+    showPreview(true);
+  };
+  $('tabs').append(look);
 }
 
 Promise.all([
@@ -1003,7 +1120,7 @@ Promise.all([
   options($('base'), 'Aucun', index.packs);
   for (const id of ['q', 'pack']) $(id).oninput = () => { page = 0; render(); };
   $('base').onchange = () => { save(); renderChosen(); };
-  $('novanilla').onchange = () => { page = 0; render(); };
+  $('novanilla').onchange = () => { page = 0; render(); refreshPreview(); };
   $('add').onclick = () => toggle(viewed);
   $('animate').onchange = () => viewer?.setAnimated($('animate').checked);
   for (const [id, step] of [['prev', -1], ['next', 1]]) {

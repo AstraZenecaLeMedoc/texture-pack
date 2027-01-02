@@ -79,7 +79,7 @@ def colorer(entries, sources, progress):
         textures = {}
 
     def images(entry):
-        if entry.get("tint"):   # potion : la couleur du liquide
+        if entry.get("tint") or entry.get("crop"):   # potion : la couleur du liquide ; feuilles : aucune
             return []
         return [entry["h"][f] for f in entry["files"] if f in entry["h"] and f.lower().endswith(".png")]
 
@@ -97,5 +97,5 @@ def colorer(entries, sources, progress):
             rgb = bytes.fromhex(e["tint"].lstrip("#"))
             e["color"] = 1 << NOMS.index(famille(*rgb))
         else:
-            e["color"] = masque([textures[h] for h in images(e)])
+            e["color"] = masque([textures[h] for h in images(e)])   # 0 pour le viseur et les particules
     return True

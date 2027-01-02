@@ -377,6 +377,12 @@ for number, pack in enumerate(packs):
         armor = re.sub(r"_(armor|layer)$", "", name)
         add(f"armor:{armor}:0", armor if armor == "jetpack" else stem(base[0])[:-2], "Armures", base[0], meta(paths), set=armor, m="worn")
 
+    # Viseur et particules de coups : des choix de l'interface, montrés recadrés (x, y, largeur, hauteur)
+    for label, r, crop in (("viseur", "assets/minecraft/textures/gui/icons.png", [0, 0, 1 / 16, 1 / 16]),
+                           ("particules", "assets/minecraft/textures/particle/particles.png", [1 / 16, 1 / 4, 1 / 8, 1 / 16])):
+        if r in rel:
+            add(f"Interface:{label}", label, "Interface", r, meta([r]), crop=crop)
+
     for r in sorted(rel - used):
         if r.endswith(".png") and "/textures/" in r:
             name = stem(r)
@@ -429,9 +435,10 @@ print(f"empreintes : {computed} calculées, {total - computed} reprises du build
 seen, groups = {}, {}
 for item in items:
     paths = item["files"]
-    item["vanilla"] = all(is_vanilla(f) for f in paths)
+    # le viseur et les particules restent visibles avec « Sans vanilla »
+    item["vanilla"] = "crop" not in item and all(is_vanilla(f) for f in paths)
     # plus de catégorie « Autres », et l'interface se limite à la barre du joueur
-    if item["cat"] == "Autres" or any("/textures/items/patern/" in f or ("/gui/" in f and not
+    if item["cat"] == "Autres" or any("/textures/items/patern/" in f or ("/gui/" in f and "crop" not in item and not
             f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in map(str.lower, paths)):
         continue
     pack = item["pack"]

@@ -164,7 +164,7 @@ function sample(channel, t) {
   return from.map((v, i) => v + (to[i] - v) * p);
 }
 
-function pose(model, layers) {
+export function pose(model, layers) {
   for (const [name, bone] of Object.entries(model.bones)) {
     let rot = null, pos = null, scale = [1, 1, 1];
     for (const { anim, time } of layers) {
@@ -196,7 +196,7 @@ const PARTS = {
   leftLeg: [[4, 12, 4], [-2, 6, 0], [0, 16], true],
 };
 
-function mannequin() {
+export function mannequin() {
   const group = new THREE.Group();
   for (const [size, center] of Object.values(PARTS)) {
     const box = new THREE.BoxGeometry(...size);
@@ -254,7 +254,7 @@ async function chest(item, url) {
 const isBlock = item => !!item.faces || !!item.multi || ['Minerais', 'Coffres'].includes(item.cat);
 
 // Texture de bloc : une image à la fois, même pour les très longues bandes animées
-async function frameTexture(item, path, url) {
+export async function frameTexture(item, path, url) {
   const src = url(item.pack, path);
   const img = await load('img:' + src, () => new THREE.ImageLoader().loadAsync(src));
   const meta = [...item.files, ...(item.extra || [])].includes(path + '.mcmeta')
@@ -295,7 +295,7 @@ const lit = (map, face) => new THREE.MeshBasicMaterial({
 });
 
 // Pavé placé dans un bloc de 16 : chaque face prend la partie de texture correspondante
-function part(from, to, maps) {
+export function part(from, to, maps) {
   const size = to.map((v, i) => v - from[i]);
   const geo = new THREE.BoxGeometry(...size);
   geo.translate(...from.map((v, i) => v + size[i] / 2 - (i === 1 ? 0 : 8)));
@@ -454,7 +454,7 @@ async function addGlint(built, src) {
 }
 
 // Construit l'objet 3D d'un choix du catalogue
-async function build(item, url) {
+export async function build(item, url) {
   if (item.cat === 'Coffres') return chest(item, url);
   if (item.cat === 'Minerais') return mineral(item, url);
   if (item.multi) return multiblock(item, url);
@@ -520,7 +520,7 @@ function stage(width, height) {
 }
 
 // Armure complète + idle ; sinon unequip
-function defaults(animations) {
+export function defaults(animations) {
   const form = ['full', 'not_full'].find(n => animations[n]) || '';
   const others = Object.keys(animations).filter(n => n !== 'full' && n !== 'not_full');
   const anim = ['idle', 'unequip'].find(n => animations[n]) || others[0] || '';
