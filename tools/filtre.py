@@ -63,6 +63,9 @@ DEBUTS = ("._", "_")
 EXTENSIONS = (".db", ".ini", ".pdn")
 
 
+DOSSIER = None   # le dossier de référence utilisé, une fois reference() appelée
+
+
 def reference():
     """Chemins (à partir de assets) des textures du dossier TexturesPaladiumJJ_MM_AAAA le plus récent.
     Les autres dossiers (TexturesPaladiumAntiXRay, copies...) sont ignorés."""
@@ -70,11 +73,13 @@ def reference():
     for folder in ROOT.glob("TexturesPaladium*"):
         m = re.fullmatch(r"TexturesPaladium(\d\d)_(\d\d)_(\d{4})", folder.name)
         if m: dated.append((m[3], m[2], m[1], folder))   # année, mois, jour
+    global DOSSIER
     for *_, folder in sorted(dated, reverse=True):
         for assets in (folder / "assets", folder / "Assets"):
             found = {f.relative_to(assets).as_posix().lower() for f in assets.rglob("*")
                      if f.is_file() and f.name.lower().endswith(".png")} if assets.is_dir() else set()
             if found:
+                DOSSIER = folder
                 print(f"référence : {folder.name} ({len(found)} textures)")
                 return found
     return None

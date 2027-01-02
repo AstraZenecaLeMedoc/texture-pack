@@ -66,6 +66,7 @@ function extrude(canvas) {
   return geometry;
 }
 
+const from = item => item.ref ? 'texture par défaut' : strip(item.pack);
 const hasModel = item => !!item.model || item.files.some(f => f.toLowerCase().endsWith('/model.json'));
 const isCube = item => !!(item.faces || item.multi || item.cat === 'Coffres') && !item.gem && !item.stack;
 // Les objets qu'on peut tenir : ni les modèles d'armure, ni l'interface, ni les textures de blocs seules
@@ -172,7 +173,7 @@ function tile(sheet, index) {   // la feuille fait 16 x 16 cases
 }
 
 // ---------- la vitrine ----------
-const ZONES = [   // par ordre d'importance : du fond vers l'avant, et de gauche à droite
+const ZONES = [   // par ordre d'importance : de l'avant (près de la caméra) vers le fond, et de gauche à droite
   ['Armures', 'Armures'], ['Obsidienne', 'Obsidiennes'], ['Enclume', 'Enclumes'], ['Spike', 'Spikes'],
   ['Liquides', 'Liquides'], ['Machines', 'Machines'], ['Coffres', 'Coffres'], ['Pillage', 'Pillage'],
   ['Minerais', 'Minerais'], ['Slime Pad', 'Slime Pads'], ['Autres', 'Autres blocs'],
@@ -226,7 +227,7 @@ function showcaseEntries(list, everything) {
   const known = new Map();
   for (const item of everything) {
     const zone = zoneOf(item);
-    if (!zone) continue;
+    if (!zone || item.vanilla) continue;   // le vanilla n'est jamais « manquant » (sauf les exceptions, non marquées)
     if (!known.has(item.key)) known.set(item.key, { zone, name: label(item), cat: item.cat, keys: new Set([item.key]), owners: new Set() });
     for (const pack of item.owners) known.get(item.key).owners.add(pack);
   }
@@ -236,7 +237,7 @@ function showcaseEntries(list, everything) {
     for (const [item] of Object.values(group.faces)) for (const pack of item.owners) known.get(group.key).owners.add(pack);
   }
   for (const [key, { zone, name, cat, keys, owners }] of known) {
-    if (!entries.has(key) && owners.size >= SEEN) entries.set(key, { zone, name, missing: true, find: { cat, name, keys: [...keys] } });
+    if (!entries.has(key) && owners.size >= SEEN) entries.set(key, { key, zone, name, missing: true, find: { cat, name, keys: [...keys], missing: true } });
   }
   return [...entries.values()].sort((a, b) => !!a.missing - !!b.missing || a.name.localeCompare(b.name, 'fr', { numeric: true }));
 }
@@ -259,7 +260,7 @@ function checklist(list, everything) {
   const entries = [];
   for (const [key, { common, owned, owners }] of types) {
     const item = chosen.get(key) || owned;
-    if (item || owners.size >= SEEN) entries.push({ key, cat: common.cat, item: item || common, missing: !item });
+    if (item || (owners.size >= SEEN && !common.vanilla)) entries.push({ key, cat: common.cat, item: item || common, missing: !item });
   }
   return entries;
 }
@@ -273,6 +274,29 @@ export function armorModels(list) {
     if (!sets.has(key) || (item.m === '3d' && sets.get(key).m !== '3d')) sets.set(key, item);
   }
   return [...sets.values()];
+}
+
+const armorKey = item => `${item.set}:${item.level || 0}`;
+// Les ensembles absents du pack qu'on peut montrer avec leur texture par défaut
+function missingArmors(list, everything, reference) {
+  const have = new Set(armorModels(list).map(armorKey));
+  const usual = new Map(armorModels(reference).map(i => [armorKey(i), i]));
+  const known = new Map();
+  for (const item of everything) {
+    if (!item.m || item.vanilla) continue;
+    const id = armorKey(item);
+    if (!known.has(id)) known.set(id, { keys: new Set(), owners: new Set() });
+    known.get(id).keys.add(item.key);
+    for (const pack of item.owners) known.get(id).owners.add(pack);
+  }
+  return [...known].filter(([id, { owners }]) => !have.has(id) && usual.has(id) && owners.size >= SEEN)
+    .map(([id, { keys }]) => ({ item: usual.get(id), keys: [...keys] }));
+}
+// Les textures par défaut, une par sorte d'objet
+function byKey(reference) {
+  const map = new Map();
+  for (const item of reference) if (!item.vanilla && !map.has(item.key)) map.set(item.key, item);
+  return map;
 }
 
 async function armorStand(item, url) {
@@ -307,7 +331,29 @@ function ghost() {
   const mesh = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false }));
   mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: 0x55606c, transparent: true, opacity: 0.7 })));
   mesh.position.y = 7;
+  mesh.userData.ghost = true;
   return { object: mesh, updates: [] };
+}
+
+// Ce qui manque au pack : la texture par défaut, à demi transparente (et entourée, pour un bloc)
+function fade({ object, updates }, outline) {
+  object.traverse(o => {
+    if (!o.isMesh) return;
+    for (const material of [o.material].flat()) {
+      if (material.isShaderMaterial) { material.visible = false; continue; }
+      Object.assign(material, { transparent: true, opacity: 0.45, needsUpdate: true });
+    }
+  });
+  if (outline) {
+    const box = new THREE.Box3().setFromObject(object, true), size = box.getSize(new THREE.Vector3());
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z)),
+      new THREE.LineBasicMaterial({ color: 0x55606c, transparent: true, opacity: 0.7 }));
+    box.getCenter(edges.position);
+    object.updateMatrixWorld();
+    object.worldToLocal(edges.position);
+    object.add(edges);
+  }
+  return { object, updates };
 }
 
 function sign(text) {
@@ -343,8 +389,9 @@ function arrange(holder, objects, limit) {
   const widths = rows.map(row => row.reduce((sum, o) => sum + o.w, GAP * (row.length - 1)));
   const depths = rows.map(row => Math.max(0, ...row.map(o => o.d)));
   const total = { w: Math.max(3, ...widths), d: depths.reduce((sum, d) => sum + d, GAP * (rows.length - 1)) };
-  let z = -total.d / 2;
+  let z = total.d / 2;   // la première rangée devant, près de la caméra
   rows.forEach((row, n) => {
+    z -= depths[n];
     let x = -widths[n] / 2;
     for (const { object, w } of row) {
       const bounds = new THREE.Box3().setFromObject(object, true);
@@ -355,7 +402,7 @@ function arrange(holder, objects, limit) {
       holder.add(object);
       x += w + GAP;
     }
-    z += depths[n] + GAP;
+    z -= GAP;
   });
   return total;
 }
@@ -404,7 +451,7 @@ export function createPreview(api) {
   orbit.maxPolarAngle = rad(86);
 
   let mode = 'game', active = false, turn = 0, framed = '';
-  let list = [], everything = [], held = null, dummyBuilt = null, showUpdates = [];
+  let list = [], everything = [], reference = [], held = null, dummyBuilt = null, showUpdates = [];
   let slots = Array(9).fill(null), selected = 0, picking = -1;
   let swingStart = -1e9, equipStart = -1e9, lastClick = -1e9, hurtStart = -1e9;
   let sharp = [], critical = [], magicMesh = null, critMesh = null, particleSource;
@@ -420,6 +467,11 @@ export function createPreview(api) {
   function items() {
     const byId = new Map();
     for (const item of list) if (holdable(item) && !byId.has(idOf(item))) byId.set(idOf(item), item);
+    // ce qui manque au pack se tient avec sa texture par défaut, comme en jeu
+    const owned = new Set(list.map(i => i.key)), known = new Set(everything.map(i => i.key));
+    for (const item of reference) {
+      if (holdable(item) && !item.vanilla && known.has(item.key) && !owned.has(item.key)) byId.set(idOf(item), item);
+    }
     return byId;
   }
   function fillSlots() {
@@ -427,7 +479,7 @@ export function createPreview(api) {
     if (stored) slots = Array.from({ length: 9 }, (_, n) => byId.get(stored[n]) || null);
     else {   // pas encore réglée : tes choix d'abord, puis un objet de chaque sorte
       const order = ['Épées', 'Pioches', 'Haches', 'Marteau Ancient', 'Hammers', 'Arc', 'Potions', 'Sticks', 'Obsidienne'];
-      const rank = i => (api.isChosen(i) ? 0 : 100) + (order.indexOf(i.cat) + 1 || order.length + 1)
+      const rank = i => (api.isChosen(i) ? 0 : i.ref ? 200 : 100) + (order.indexOf(i.cat) + 1 || order.length + 1)
         + (/^paladium_?[a-z]+$/i.test(i.name) ? 0 : 0.5);
       const sorted = [...byId.values()].sort((a, b) => rank(a) - rank(b));
       const seen = new Set();
@@ -477,7 +529,7 @@ export function createPreview(api) {
     }
   }
   function drawHud() {
-    pieces = new Map(list.filter(i => i.cat === 'Interface').map(i => [i.name.toLowerCase(), i]));
+    pieces = new Map([...reference, ...list].filter(i => i.cat === 'Interface').map(i => [i.name.toLowerCase(), i]));
     const nodes = [];
     for (let n = 0; n < 10; n++) {
       nodes.push(sprite('heart_full', n * 8, 29.5, 9, 9), sprite('food_full', 101 + n * 8, 29.5, 9, 9),
@@ -491,7 +543,7 @@ export function createPreview(api) {
     }
     nodes.push(el('i', { className: 'level-text' }, 'LV.14'));
     slots.forEach((item, n) => {
-      const button = el('button', { className: 'hslot', title: item ? `${item.name} (${strip(item.pack)})` : 'Case vide',
+      const button = el('button', { className: 'hslot', title: item ? `${item.name} (${from(item)})` : 'Case vide',
         onclick: () => { select(n); openPicker(n); } }, el('i'));
       button.style.left = `calc(var(--s) * ${n * 20.2}px)`;
       button.setAttribute('aria-label', `Case ${n + 1} : ${item ? item.name : 'vide'}`);
@@ -530,7 +582,7 @@ export function createPreview(api) {
       nodes.push(el('h3', {}, cat));
       nodes.push(el('div', { className: 'choices' }, ...group.slice(0, 300).map(item => {
         const canvas = el('canvas', { className: 'icon' });
-        const button = el('button', { className: 'choice', title: `${item.name} (${strip(item.pack)})`, onclick: () => {
+        const button = el('button', { className: item.ref ? 'choice usual' : 'choice', title: `${item.name} (${from(item)})`, onclick: () => {
           slots[picking] = item;
           keepSlots(); closePicker(); drawHud(); hold();
         } }, canvas);
@@ -574,10 +626,10 @@ export function createPreview(api) {
   }
 
   async function dressDummy() {
-    const models = armorModels(list);
+    const models = [...armorModels(list), ...missingArmors(list, everything, reference).map(m => m.item)];
     const select = $('dummyArmor');
     const before = select.value;
-    select.replaceChildren(new Option('Aucune', ''), ...models.map(i => new Option(`${i.name} · ${strip(i.pack)}`, idOf(i))));
+    select.replaceChildren(new Option('Aucune', ''), ...models.map(i => new Option(`${i.name} · ${from(i)}`, idOf(i))));
     // sans armure tant qu'on n'en a pas choisi une
     select.value = [...select.options].some(o => o.value === before) ? before : '';
     const wanted = ++dummyTurn;
@@ -653,14 +705,18 @@ export function createPreview(api) {
   async function buildShowcase() {
     if (!everything.length) return;   // le pack n'est pas encore lu
     const wantGhosts = $('ghosts').checked;
-    const entries = showcaseEntries(list, everything).filter(e => wantGhosts || !e.missing);
+    const usual = byKey(reference), usualBlocks = new Map(looseBlocks(reference).map(g => [g.key, g]));
+    // « manquant » : seulement ce qui existe dans la référence (ça écarte les doublons de noms entre packs)
+    const entries = showcaseEntries(list, everything).filter(e => !e.missing
+      || wantGhosts && (!reference.length || usual.has(e.key) || usualBlocks.has(e.key)));
     const armors = armorModels(list);
-    const perRow = orbitCamera.aspect < 0.95 ? 2 : 3;   // une scène étroite : moins de groupes côte à côte
-    const signature = [perRow, wantGhosts, ...list.map(i => i.pack + idOf(i))].join('|');
+    const absent = wantGhosts ? missingArmors(list, everything, reference) : [];
+    const perRow = orbitCamera.aspect < 1.2 ? 2 : 3;   // une scène étroite : moins de groupes côte à côte
+    const signature = [perRow, wantGhosts, reference.length, ...list.map(i => i.pack + idOf(i))].join('|');
     if (signature === showSignature) return;
     showSignature = signature;
     const wanted = ++showTurn;
-    const total = entries.length + armors.length;
+    const total = entries.length + armors.length + absent.length;
     let done = 0;
     const progress = () => { if (wanted === showTurn) $('loading').textContent = ++done < total ? `Chargement ${done}/${total}…` : ''; };
     const make = async (key, factory) => {
@@ -669,11 +725,24 @@ export function createPreview(api) {
       catch (e) { console.warn(e); return ghost(); }
       finally { progress(); }
     };
+    const cube = group => make('cube:' + Object.values(group.faces).map(([i, p]) => i.pack + p).join(), () => looseCube(group, url));
+    // un type absent : le bloc par défaut s'il est dans la référence, sinon un cube vide
+    const placeholder = async entry => {
+      const group = usualBlocks.get(entry.key), item = usual.get(entry.key);
+      if (!group && !item) return (progress(), ghost());
+      const made = await (group ? cube(group) : make(item, () => build(item, url)));
+      if (!made.faded) { made.faded = true; if (!made.object.userData.ghost) fade(made, true); }
+      return made;
+    };
     const built = await Promise.all([
+      ...absent.map(async ({ item, keys }) => ({
+        zone: 'Armures', name: item.name, item, missing: true, find: { cat: 'Armures', name: item.name, keys, missing: true },
+        ...await make('absent:' + armorKey(item), async () => fade(await armorStand(item, url))),
+      })),
       ...armors.map(async item => ({ zone: 'Armures', name: item.name, item, ...await make(item, () => armorStand(item, url)) })),
       ...entries.map(async entry => {
-        const made = entry.missing ? (progress(), ghost())
-          : entry.faces ? await make('cube:' + Object.values(entry.faces).map(([i, p]) => i.pack + p).join(), () => looseCube(entry, url))
+        const made = entry.missing ? await placeholder(entry)
+          : entry.faces ? await cube(entry)
           : await make(entry.item, () => build(entry.item, url));
         return { ...entry, ...made };
       }),
@@ -684,7 +753,7 @@ export function createPreview(api) {
     showUpdates = [];
     const zones = [];
     for (const [zone, title] of ZONES) {
-      const content = built.filter(b => b.zone === zone);
+      const content = built.filter(b => b.zone === zone).sort((a, b) => !!a.missing - !!b.missing);
       if (!content.length) continue;
       const holder = new THREE.Group();
       const objects = content.map(entry => {
@@ -694,7 +763,7 @@ export function createPreview(api) {
         // les armures et les minerais regardent vers l'avant
         if (zone === 'Armures' || zone === 'Minerais') inner.rotation.y = Math.PI;
         wrap.add(inner);
-        if (zone === 'Liquides' && !entry.missing) {   // un petit bassin
+        if (zone === 'Liquides' && !entry.object.userData.ghost) {   // un petit bassin
           for (const [x, z] of [[1, 0], [0, 1], [1, 1]]) {
             const copy = inner.clone();
             copy.position.set(x, 0, z);
@@ -706,7 +775,7 @@ export function createPreview(api) {
         showUpdates.push(...entry.updates);
         return wrap;
       });
-      const limit = { Armures: 16, Machines: 14, Obsidienne: 13, Coffres: 13, Minerais: 12 }[zone] || 7;
+      const limit = { Armures: 12, Machines: 14, Obsidienne: 12, Coffres: 13, Minerais: 12 }[zone] || 7;
       const size = arrange(holder, objects, limit);
       const height = new THREE.Box3().setFromObject(holder, true).max.y;
       const label = sign(title);
@@ -719,7 +788,7 @@ export function createPreview(api) {
     const SPACE = 1.6;
     const depth = rows.reduce((sum, zones) => sum + Math.max(...zones.map(z => z.d)), SPACE * (rows.length - 1));
     let z = -depth / 2, widest = 6;
-    for (const zones of rows) {
+    for (const zones of rows.reverse()) {   // les groupes les plus importants devant
       const d = Math.max(...zones.map(o => o.d));
       const w = zones.reduce((sum, o) => sum + o.w, SPACE * (zones.length - 1));
       widest = Math.max(widest, w);
@@ -747,12 +816,17 @@ export function createPreview(api) {
       const b = new THREE.Box3().setFromObject(holder, true);
       return [b.min.x, b.max.x].flatMap(x => [0, b.max.y * 0.8].flatMap(y => [b.min.z, b.max.z].map(z => new THREE.Vector3(x, y, z))));
     });
-    let distance = 8;
-    for (; distance < 200; distance *= 1.04) {
-      orbitCamera.position.copy(direction).multiplyScalar(distance).add(center);
-      orbitCamera.lookAt(center);
-      orbitCamera.updateMatrixWorld();
-      if (corners.every(c => { const p = c.clone().project(orbitCamera); return Math.abs(p.x) < 0.98 && Math.abs(p.y) < 0.96; })) break;
+    // les premiers plans paraissent plus grands : on décale le point visé pour centrer l'image en hauteur
+    for (let pass = 0; pass < 4; pass++) {
+      let points, distance = 8;
+      for (; distance < 200; distance *= 1.04) {
+        orbitCamera.position.copy(direction).multiplyScalar(distance).add(center);
+        orbitCamera.lookAt(center);
+        orbitCamera.updateMatrixWorld();
+        points = corners.map(c => c.clone().project(orbitCamera));
+        if (points.every(p => Math.abs(p.x) < 0.98 && Math.abs(p.y) < 0.96)) break;
+      }
+      if (pass < 3) center.z -= (Math.min(...points.map(p => p.y)) + Math.max(...points.map(p => p.y))) / 2 * distance * 0.5;
     }
     orbit.target.copy(center);
     orbit.update();
@@ -770,16 +844,17 @@ export function createPreview(api) {
     if (!everything.length) return;
     const wantMissing = $('ghosts').checked;
     const groups = new Map();
+    const usual = byKey(reference);
     for (const entry of checklist(list, everything)) {
+      if (entry.missing && reference.length && !usual.has(entry.key)) continue;
       if (!groups.has(entry.cat)) groups.set(entry.cat, []);
       groups.get(entry.cat).push(entry);
     }
-    const order = cat => { const n = CATS.findIndex(c => c[0] === cat); return n < 0 ? CATS.length + api.catRank(cat) : n; };
     const titles = new Map(CATS);
     const box = $('checklist'), scroll = box.scrollTop;
     seen.disconnect();
     const nodes = [];
-    for (const [cat, entries] of [...groups].sort((a, b) => order(a[0]) - order(b[0]))) {
+    for (const [cat, entries] of [...groups].sort((a, b) => api.tabRank(a[0]) - api.tabRank(b[0]))) {
       const have = entries.filter(e => !e.missing).length;
       const shown = entries.filter(e => wantMissing || !e.missing)
         .sort((a, b) => a.missing - b.missing || (cat === 'Armures' ? a.key.localeCompare(b.key) : a.item.name.localeCompare(b.item.name, 'fr', { numeric: true })));
@@ -787,10 +862,11 @@ export function createPreview(api) {
       nodes.push(el('h3', {}, titles.get(cat) || cat, el('small', {}, `${have} / ${entries.length}`)));
       nodes.push(el('div', { className: 'choices' }, ...shown.map(({ key, item, missing }) => {
         const canvas = el('canvas', { className: 'icon' });
-        canvas.item = missing ? api.sample(item) : item;
+        const standIn = missing && usual.get(key);
+        canvas.item = missing ? standIn || api.sample(item) : item;
         const text = missing ? `${item.name} : pas encore dans le pack` : `${item.name} (${strip(item.pack)})`;
-        const button = el('button', { className: missing ? 'choice missing' : 'choice', title: text,
-          onclick: () => api.find({ cat, name: item.name, keys: [key] }) }, canvas);
+        const button = el('button', { className: !missing ? 'choice' : standIn ? 'choice missing usual' : 'choice missing', title: text,
+          onclick: () => api.find({ cat, name: item.name, keys: [key], missing }) }, canvas);
         button.setAttribute('aria-label', text);
         seen.observe(canvas);
         return button;
@@ -878,7 +954,7 @@ export function createPreview(api) {
       camera.updateProjectionMatrix();
     }
     // la taille de l'interface suit celle de l'écran, comme sur la capture : un peu moins de la moitié en largeur
-    const s = Math.max(1, Math.min(4, w * (w < 600 ? 0.94 : 0.44) / 182, h / 210));
+    const s = Math.max(1, Math.min(3.4, w * (w < 600 ? 0.9 : 0.38) / 182, h / 245));
     stage.style.setProperty('--s', s);
     if (active && mode === 'show') buildShowcase();
   }
@@ -895,9 +971,8 @@ export function createPreview(api) {
     }
     dummyBuilt?.updates.forEach(update => update(t));
     held?.updates.forEach(update => update(t));
-    // coup reçu : le mannequin rougit et recule un instant
+    // coup reçu : le mannequin rougit un instant, sans bouger
     const hurt = Math.max(0, 1 - (now - hurtStart) / 300);
-    dummy.position.z = -2.6 - Math.sin(hurt * Math.PI) * 0.12;
     dummyColor.setRGB(1, 1 - hurt * 0.65, 1 - hurt * 0.65);
     dummy.traverse(o => {
       if (!o.isMesh) return;
@@ -911,7 +986,7 @@ export function createPreview(api) {
       hand.matrix.copy(handMatrix(swing, Math.min(1, (now - equipStart) / 200), held.flat));
       // écran moins large que celui du jeu : la main se rapproche du centre pour rester visible
       const closer = Math.min(0.45, Math.max(0, 1.9 - handCamera.aspect) * 0.5);
-      hand.matrix.premultiply(shift.makeTranslation(-closer, 0, 0));
+      hand.matrix.premultiply(shift.makeTranslation(0.07 - closer, 0, 0));
       // un peu plus grand, depuis le coin en bas à droite, pour la taille vue en jeu
       const half = Math.tan(rad(35)) * 0.72;
       if (held.flat) {
@@ -936,7 +1011,7 @@ export function createPreview(api) {
     try { pack = await api.effective(); }
     catch (e) { console.warn(e); if (wanted === turn) $('loading').textContent = 'Chargement impossible, réessaie.'; return; }
     if (wanted !== turn) return;
-    ({ list, everything } = pack);
+    ({ list, everything, reference } = pack);
     $('loading').textContent = '';
     for (const name of ['viseur', 'particules']) {
       const select = $(name), { packs, current } = api.sheetChoices(name);

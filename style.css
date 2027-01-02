@@ -169,6 +169,9 @@ body.previewing aside ul{max-height:none;flex:1 1 0}
 .choice.missing .icon{filter:grayscale(1);opacity:.35}
 .choice.missing:hover{background:var(--hover)}
 .choice.missing:hover .icon{filter:none;opacity:1}
+.choice.missing.usual .icon{filter:none;opacity:.5}
+.choice.missing.usual:hover .icon{opacity:1}
+#pickerList .choice.usual{border:2px dashed var(--slot-lo)}
 @media(max-width:1000px){#apercu .view{flex-direction:column}}
 .choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:2px}
 .choice{aspect-ratio:1;padding:4px;background:var(--slot);border:2px solid;border-color:var(--slot-lo) var(--slot-hi) var(--slot-hi) var(--slot-lo);cursor:pointer}

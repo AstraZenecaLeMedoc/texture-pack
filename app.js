@@ -10,6 +10,16 @@ const chosen = new Map();   // clé de l'objet -> choix (un seul pack par objet)
 let items = [], page = 0, cat = 'Armures', viewer = null, viewed = null;
 let index = null, drawing = 0;
 const loaded = new Map();   // catégorie -> objets
+// Les textures par défaut (dossier de référence), montrées à la place de ce qui manque au pack
+const REF = '*référence';   // un nom impossible pour un dossier de pack
+let reference = null;
+function loadReference() {
+  if (!index.ref) return [];
+  reference ||= fetch('data/ref.json', { cache: 'no-cache' }).then(r => r.json())
+    .then(list => list.map(item => view(prepare(item), REF)))
+    .catch(e => { console.warn(e); reference = null; return []; });
+  return reference;
+}
 
 // Un même objet, vu comme appartenant à l'un de ses packs
 function view(item, pack) {
@@ -22,7 +32,8 @@ function view(item, pack) {
 
 function prepare(item) {
   item.group = MERGE[item.cat] || item.cat;
-  item.owners = item.p.map(n => index.packs[n]);
+  item.ref = !item.p;
+  item.owners = item.ref ? [REF] : item.p.map(n => index.packs[n]);
   item.fid = Object.values(item.h).join();
   item.views = new Map();
   return item;
@@ -47,11 +58,11 @@ const TILE = 130, HEADER = 40;
 const MERGE = { 'Marteau Ancient': 'PvP', Pelles: 'Outils', Pioches: 'Outils', Haches: 'Outils', Hammers: 'Outils', Fastswords: 'Outils',
                 Broadswords: 'Outils', 'Builder wands': 'Outils', 'Épées': 'PvP', 'Potion launcher': 'PvP', Arc: 'PvP',
                 Deltaplane: 'PvP', Backpacks: 'PvP', 'Infernal Knocker': 'PvP', Potions: 'PvP', Aimant: 'PvP',
-                'Boule de neige': 'PvP' };
+                'Boule de neige': 'PvP', 'Ender pearl': 'PvP' };
 // Ordre des objets à l'intérieur d'un pack
 const ORDER = ['Pioches', 'Haches', 'Pelles', 'Hammers', 'Fastswords', 'Broadswords', 'Builder wands',
                'Épées', 'Marteau Ancient', 'Potion launcher', 'Arc', 'Deltaplane', 'Backpacks', 'Infernal Knocker', 'Potions', 'Aimant',
-               'Boule de neige'];
+               'Boule de neige', 'Ender pearl'];
 const rank = i => (ORDER.indexOf(i.cat) + 1) || ORDER.length + 1;
 const GLINT = 'Enchanted item glint';
 // Recherche par couleur : même ordre que tools/couleurs.py (le numéro est le bit de item.color)
@@ -60,6 +71,7 @@ const COLORS = [['Rouge', '#d32f2f'], ['Orange', '#ef8a17'], ['Jaune', '#f2d33c'
                 ['Marron', '#7a4a21'], ['Blanc', '#f4f4f4'], ['Gris', '#8a8a8a'], ['Noir', '#161616']];
 let color = -1;   // -1 : toutes les couleurs
 let only = null;   // les clés montrées seules, quand on vient de l'aperçu du pack
+let returnTo = null;   // les clés manquantes demandées par l'aperçu : une fois l'une choisie, on y retourne
 const hasColor = item => color < 0 || !!(item.color & (1 << color));
 const PROPS = ['Minerais', 'Liquides', 'Machines', 'Coffres', 'Obsidienne', 'Enclume', 'Spike', 'Slime Pad'];   // objets 3D posés seuls
 const MAIN = ['Armures', 'Outils', 'PvP', 'Pillage', 'Sticks', ...PROPS, GLINT, 'Interface'];
@@ -805,12 +817,21 @@ function toggleGroup(list, pack) {
     for (const [k, c] of chosen) if (c.files.some(f => files.has(stamp(c, f)))) chosen.delete(k);
   } else choose(list.map(i => view(i, pack)));
   save(); updateSelection(); renderChosen();
+  backToPreview(list);
 }
 
 function toggle(item) {
   if (picked(item)) chosen.delete(item.key);
   else choose([item]);
   save(); updateSelection(); renderChosen();
+  backToPreview([item]);
+}
+
+function backToPreview(list) {
+  if (!returnTo || !list.some(i => returnTo.has(i.key) && chosen.has(i.key))) return;
+  returnTo = only = null;
+  $('q').value = '';
+  $('tabs').querySelector('[title="Aperçu du pack"]').click();
 }
 
 function renderChosen() {
@@ -1002,7 +1023,7 @@ const previewApi = {
     const own = [...chosen.values()];
     const taken = new Set(own.flatMap(c => c.files.map(f => f.toLowerCase())));
     effective = [...own, ...inherited.filter(i => !chosen.has(i.key) && !i.files.some(f => taken.has(f.toLowerCase())))];
-    return { list: effective, everything: items.filter(i => !removed(i)) };
+    return { list: effective, everything: items.filter(i => !removed(i)), reference: await loadReference() };
   },
   // L'image d'un objet dans une case : à plat s'il a une icône, sinon son modèle en 3D
   watch(canvas, item) {
@@ -1023,7 +1044,9 @@ const previewApi = {
     if (item) return url(item.pack, item.preview);
     const path = name === 'viseur' ? 'assets/minecraft/textures/gui/icons.png' : 'assets/minecraft/textures/particle/particles.png';
     const hash = (await baseFiles().catch(() => new Map())).get(path);
-    return hash ? hashUrl(hash) : null;
+    if (hash) return hashUrl(hash);
+    const usual = (await loadReference()).find(i => i.cat === 'Interface' && i.name === name);
+    return usual ? url(REF, usual.preview) : null;
   },
   sheetChoices(name) {
     const owners = new Set(items.filter(i => i.cat === 'Interface' && i.name === name).flatMap(i => i.owners));
@@ -1040,11 +1063,15 @@ const previewApi = {
     const group = MERGE[name] || name;
     return (['PvP', 'Outils', ...MAIN].indexOf(group) + 1 || 99) * 100 + (ORDER.indexOf(name) + 1 || 99);
   },
+  // la place de la catégorie dans les onglets
+  tabRank(name) {
+    return (MAIN.indexOf(MERGE[name] || name) + 1 || 99) * 100 + (ORDER.indexOf(name) + 1 || 99);
+  },
   animated: () => $('animate').checked,
   isChosen: item => picked(item),
   sample: item => view(item, item.owners[0]),
   // Le catalogue, sur l'item ou le bloc demandé dans l'aperçu
-  find({ cat: wanted, name, keys }) {
+  find({ cat: wanted, name, keys, missing }) {
     const tab = [...$('tabs').children].find(t => t.dataset.cat === (MERGE[wanted] || wanted));
     if (!tab) return;
     $('pack').value = '';
@@ -1053,6 +1080,7 @@ const previewApi = {
     $('q').value = name;
     only = new Set(keys);
     openTab(tab);
+    returnTo = missing ? new Set(keys) : null;
   },
 };
 
@@ -1083,7 +1111,8 @@ async function showPreview(mode) {
     if (previewing) apercu.open(previewing);
   } catch (e) {
     console.warn(e);
-    $('loading').textContent = 'Aperçu indisponible sur ce navigateur.';
+    $('loading').textContent = 'Aperçu indisponible : recharge la page (Ctrl+F5).';
+    apercuLoad = null;
   }
 }
 
@@ -1112,6 +1141,7 @@ function renderTabs() {
     tab.onclick = () => {
       if (tab.classList.contains('locked')) return void ($('status').textContent = 'Choisis d\'abord une armure ou une épée en paladium.');
       if (only) { only = null; $('q').value = ''; }
+      returnTo = null;
       openTab(tab);
     };
     return tab;

@@ -12,6 +12,8 @@ import couleurs, filtre
 ROOT = Path(__file__).resolve().parent.parent
 PACKS = ROOT / "packs"
 IGNORE = {"trucs", "__MACOSX", "__pas_col", "Nouveau dossier"}  # dossiers de brouillons
+# Pseudo-pack (un nom impossible pour un dossier) : la référence, montrée à la place de ce qui manque au pack
+REF = "*référence"
 
 def strip(name):   # sans les codes de couleur, que la console n'affiche pas
     return re.sub("§.", "", name)
@@ -56,10 +58,10 @@ STICKS = {"damagestick", "hyperjumpstick", "teleportstick", "healstick", "jumpst
 CHESTS = re.compile(r"assets/(minecraft/textures/entity/chest/(?!.*copie)|ironchest/textures/model/|"
                     r"palamod/textures/models/[^/]*chest\.png)")
 
-# Vanilla conservé quand on retire le reste : obsidienne, enclumes, minerais, bedrock, potions
+# Vanilla conservé quand on retire le reste : obsidienne, enclumes, minerais, bedrock, potions, ender pearls
 KEPT_VANILLA = re.compile(r"assets/minecraft/textures/("
     r"blocks/(obsidian|anvil_\w+|\w+_ore|bedrock|(diamond|emerald|gold|iron|coal|redstone|lapis)_block)"
-    r"|items/(diamond|emerald|iron_ingot|gold_ingot|gold_nugget|coal|redstone_dust|quartz|dye_powder_blue|potion_\w+)"
+    r"|items/(diamond|emerald|iron_ingot|gold_ingot|gold_nugget|coal|redstone_dust|quartz|dye_powder_blue|potion_\w+|ender_pearl)"
     r"|misc/enchanted_item_glint)\.png")
 
 def is_vanilla(path):
@@ -230,6 +232,7 @@ def category(name, path):
     """Chemin en minuscules."""
     for cat, pattern in BY_PATH:
         if pattern.match(path): return cat
+    if path == "assets/minecraft/textures/items/ender_pearl.png": return "Ender pearl"
     if CHESTS.match(path): return "Coffres"   # avant « models » : les coffres Paladium y sont rangés
     if "/textures/models/" in path: return "Autres"   # accessoires portés (sword_hat...)
     if path == "assets/minecraft/textures/misc/enchanted_item_glint.png": return "Enchanted item glint"
@@ -250,19 +253,21 @@ if not allowed:
 items, manifests = [], {}
 packs = sorted((p for p in PACKS.iterdir() if p.is_dir()),
                key=lambda p: re.sub("§.", "", p.name).lower())   # sans les codes de couleur
-for number, pack in enumerate(packs):
-    progress("1/3 Lecture des packs", number, len(packs))
+roots = {p.name: p for p in packs}
+roots[REF] = filtre.DOSSIER
+for number, (owner, pack) in enumerate(roots.items()):
+    progress("1/3 Lecture des packs", number, len(roots))
     files = [p for p in sorted(pack.rglob("*")) if keep(p)]
     # Les packs n'écrivent pas les noms avec les mêmes majuscules : on compare tout en minuscules,
     # puis on remet les vrais noms à la fin.
     real = {r.lower(): r for r in (p.relative_to(pack).as_posix() for p in files) if not filtre.exclu(r, allowed)}
     rel = set(real)
-    manifests[pack.name] = sorted(r for r in real.values() if r.lower() != "pack.mcmeta")
+    manifests[owner] = sorted(r for r in real.values() if r.lower() != "pack.mcmeta")
     used, first_item = set(), len(items)
     stem = lambda r: Path(real[r]).stem
 
     def add(key, name, cat, preview, paths, **fields):
-        items.append({"pack": pack.name, "key": key, "name": name, "cat": cat,
+        items.append({"pack": owner, "key": key, "name": name, "cat": cat,
                       "preview": preview, "anim": preview + ".mcmeta" if preview + ".mcmeta" in rel else None,
                       "files": sorted(paths), **fields})
         used.update(paths)
@@ -399,7 +404,7 @@ for number, pack in enumerate(packs):
         for field in item.keys() - {"pack", "key", "name", "cat", "set", "slot", "m"}:
             item[field] = actual(item[field])
 
-progress("1/3 Lecture des packs", len(packs), len(packs))
+progress("1/3 Lecture des packs", len(roots), len(roots))
 
 # ---------- empreintes ----------
 # Les empreintes sont gardées d'un build à l'autre : on ne relit que les fichiers nouveaux ou modifiés
@@ -413,7 +418,7 @@ total = sum(map(len, manifests.values()))
 prints, kept, done, computed = {}, {}, 0, 0
 for pack, paths in manifests.items():
     for r in paths:
-        path, key = PACKS / pack / r, f"{pack}/{r}"
+        path, key = roots[pack] / r, f"{pack}/{r}"
         stat = path.stat()
         state = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
         old = cache.get(key)
@@ -432,15 +437,23 @@ temporary.replace(CACHE)
 print(f"empreintes : {computed} calculées, {total - computed} reprises du build précédent")
 
 # ---------- objets : doublons dans un pack, puis entre les packs ----------
+def hidden(item):
+    # plus de catégorie « Autres », et l'interface se limite à la barre du joueur
+    return item["cat"] == "Autres" or any("/textures/items/patern/" in f or ("/gui/" in f and "crop" not in item and not
+        f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in map(str.lower, item["files"]))
+
+def hashed(item, pack):
+    """Empreintes de tout ce que le choix utilise."""
+    refs = set(item["files"]) | set(item.get("extra", [])) | set(item.get("also", []))
+    if item["anim"]: refs.add(item["anim"])
+    return {r: prints[pack, r] for r in sorted(refs) if (pack, r) in prints}
+
 seen, groups = {}, {}
 for item in items:
     paths = item["files"]
     # le viseur et les particules restent visibles avec « Sans vanilla »
     item["vanilla"] = "crop" not in item and all(is_vanilla(f) for f in paths)
-    # plus de catégorie « Autres », et l'interface se limite à la barre du joueur
-    if item["cat"] == "Autres" or any("/textures/items/patern/" in f or ("/gui/" in f and "crop" not in item and not
-            f.startswith("assets/palavanillagui/")) or "/textures/items/toolpart/" in f for f in map(str.lower, paths)):
-        continue
+    if hidden(item): continue
     pack = item["pack"]
     if not any(f.startswith("assets/minecraft/") for f in paths):
         # même contenu sous un autre chemin du même pack : un seul choix qui remplace tous les emplacements
@@ -454,13 +467,13 @@ for item in items:
 
 names = [p.name for p in packs]
 number = {name: n for n, name in enumerate(names)}
-shared = {}
+shared, reference = {}, {}
 for item in groups.values():
     pack = item.pop("pack")
-    refs = sorted(set(item["files"]) | set(item.get("extra", [])) | set(item.get("also", []))
-                  | ({item["anim"]} if item["anim"] else set()))
-    refs = [r for r in refs if (pack, r) in prints]
-    hashes = {r: prints[pack, r] for r in refs}
+    hashes = hashed(item, pack)
+    if pack == REF:   # à part du catalogue : ce n'est pas un choix (et le vanilla ne manque jamais)
+        if not item["vanilla"]: reference.setdefault((item["cat"], item["key"], item["name"]), {**item, "h": hashes})
+        continue
     identity = json.dumps([item, hashes], sort_keys=True, ensure_ascii=False)
     entry = shared.setdefault(identity, {**item, "h": hashes, "p": []})
     if number[pack] not in entry["p"]: entry["p"].append(number[pack])
@@ -469,7 +482,10 @@ for item in groups.values():
 STORE, DATA = ROOT / "store", ROOT / "data"
 wanted = {}
 for (pack, r), h in prints.items():
-    wanted.setdefault(h, PACKS / pack / r)
+    if pack != REF: wanted.setdefault(h, PACKS / pack / r)
+for entry in reference.values():   # de la référence, seulement ce que le site montre
+    for r, h in entry["h"].items():
+        wanted.setdefault(h, roots[REF] / r)
 for n, (h, source) in enumerate(wanted.items(), 1):
     target = STORE / h[:2] / h
     if not target.exists():
@@ -499,7 +515,7 @@ for n, entry in enumerate(sorted(shared.values(), key=lambda e: e["p"][0])):
 # icônes des onglets : quelques textures 2D, pour ne pas charger les catégories au démarrage
 PREFER = [r"paladiumCore|_backpack", r"paladium_pickaxe|_pickaxe", r"paladium_sword|_sword", r"StickOfGod|Stick$",
           r"^dynamite$", r"slime_green"]
-index = {"packs": names, "cats": {}, "icons": [], "colors": colored}
+index = {"packs": names, "cats": {}, "icons": [], "colors": colored, "ref": True}
 size, biggest = 0, 0
 for n, (cat, entries) in enumerate(sorted(by_cat.items())):
     written = write(DATA / f"c{n}.json", entries)
@@ -511,21 +527,24 @@ for n, (cat, entries) in enumerate(sorted(by_cat.items())):
         picks += [e for e in flat if re.search(pattern, e["name"])][:1]
     index["icons"] += list({e["id"]: e for e in picks}.values())
 size += write(DATA / "index.json", index)
+size += write(DATA / "ref.json", [{k: v for k, v in e.items() if v is not None and v is not False}
+                                  for e in reference.values()])
 for name, paths in manifests.items():
+    if name == REF: continue
     files = {r: prints[name, r] for r in paths}
     size += write(DATA / "p" / f"{number[name]}.json",
                   {"files": {r: h for r, h in files.items() if not is_vanilla(r)},
                    "vanilla": {r: h for r, h in files.items() if is_vanilla(r)}})
 
 bytes_store = sum(f.stat().st_size for f in STORE.glob("??/*"))
-print(f"store : {len(wanted)} fichiers ({bytes_store / 1e9:.2f} Go) pour {total} fichiers dans les packs")
+print(f"store : {len(wanted)} fichiers ({bytes_store / 1e9:.2f} Go) pour {total - len(manifests[REF])} fichiers dans les packs")
 print(f"data  : {size / 1e6:.1f} Mo (plus grosse catégorie : {biggest / 1e6:.1f} Mo)")
 print(sum(map(len, by_cat.values())), "choix dans le catalogue")
 
 # ---------- packs en double ----------
 # On compare ce que le site publie (chemins et contenus) ; rien n'est supprimé, c'est à toi de choisir
 SIMILAR = 0.95
-contents = {name: {(r.lower(), prints[name, r]) for r in paths} for name, paths in manifests.items() if paths}
+contents = {name: {(r.lower(), prints[name, r]) for r in paths} for name, paths in manifests.items() if paths and name != REF}
 doubles = []
 for (a, first), (b, second) in itertools.combinations(contents.items(), 2):
     if min(len(first), len(second)) < SIMILAR * max(len(first), len(second)): continue
